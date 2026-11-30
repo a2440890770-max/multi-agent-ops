@@ -111,7 +111,9 @@ export function TaskClarifications({
       setNotice(
         result.data.execution === 'awaiting_clarification'
           ? '答复已保存，仍有问题待答复，执行继续暂停。'
-          : '答复已保存，将继续原来的模拟执行。',
+          : detail.currentAttempt?.executorMode === 'agent'
+            ? '答复已保存，Supervisor 将重新判断信息是否充分。'
+            : '答复已保存，将继续原来的模拟执行。',
       );
       onChanged();
     } catch (failure) {
@@ -159,8 +161,9 @@ export function TaskClarifications({
       <h2 id="clarifications-title">澄清问答</h2>
       {canAnswer && (
         <Notice>
-          请补充下面的问题。全部问题答复后继续本次模拟执行，原始要求会保留。
-          当前只检查答复是否填写，请确认信息已补齐。
+          {detail.currentAttempt?.executorMode === 'agent'
+            ? '请补充下面的问题。全部答复后，Supervisor 会重新判断信息是否充分；仍有关键问题时会继续澄清。'
+            : '请补充下面的问题。全部问题答复后继续本次模拟执行，原始要求会保留。当前只检查答复是否填写，请确认信息已补齐。'}
         </Notice>
       )}
       {error && <Notice tone="danger">{error}</Notice>}
@@ -210,7 +213,7 @@ export function TaskClarifications({
             )}
           </div>
         ))}
-        {!detail.task.clarifications.length && (
+        {!detail.task.clarifications.length && !execution.real && (
           <div>
             <p className="muted">
               {execution.active

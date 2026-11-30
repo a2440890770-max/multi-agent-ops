@@ -2,6 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { z } from 'zod';
 import { validateStructuredResult, StructuredOutputValidationError } from './structured-model.js';
+// Exercise the real SDK consumer without starting a process or contacting a provider.
+import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+import {
+  queryStructured,
+  StructuredModelExecutionError,
+  type ModelRunMetadata,
+} from './structured-model.js';
+import { access } from 'node:fs/promises';
 
 const schema = z.strictObject({
   versionId: z.string(),
@@ -112,5 +120,115 @@ test('校验错误不输出被拒绝的业务内容', () => {
       ),
     (error: unknown) =>
       error instanceof Error && !error.message.includes('private rejected content'),
+  );
+});
+
+type SDKQuery = NonNullable<NonNullable<Parameters<typeof queryStructured>[2]>['query']>;
+function sdk(messages: unknown[], inspect?: (args: Parameters<SDKQuery>[0]) => void) {
+  let closed = false;
+  const query: SDKQuery = (args) => {
+    inspect?.(args);
+    return Object.assign(
+      (async function* () {
+        for (const message of messages) yield message as SDKMessage;
+      })(),
+      {
+        close: () => {
+          closed = true;
+        },
+      },
+    ) as ReturnType<typeof query>;
+  };
+  return { query, closed: () => closed };
+}
+const sdkResult = (subtype: string, value?: unknown) => ({
+  type: 'result',
+  subtype,
+  is_error: subtype !== 'success',
+  num_turns: 4,
+  stop_reason: 'max_tokens',
+  structured_output: value,
+  modelUsage: { 'deepseek-v4.1-flash': { inputTokens: 100, outputTokens: 50 } },
+});
+
+test('SDK 内部耗尽保存流式停止原因、截断、工具失败和用量，拒绝失败结果中的数据', async () => {
+  let metadata: ModelRunMetadata | undefined;
+  let directory = '';
+  const fake = sdk(
+    [
+      {
+        type: 'assistant',
+        error: 'max_output_tokens',
+        message: { content: [{ type: 'text', text: 'private-response' }], stop_reason: null },
+      },
+      {
+        type: 'stream_event',
+        event: { type: 'message_delta', delta: { stop_reason: 'max_tokens' } },
+      },
+      {
+        type: 'user',
+        message: {
+          content: [{ type: 'tool_result', is_error: true, content: 'private-validation-error' }],
+        },
+      },
+      sdkResult('error_max_turns', data),
+    ],
+    ({ options }) => {
+      directory = options!.cwd!;
+      assert.equal(options!.includePartialMessages, true);
+      assert.equal(options!.maxTurns, 4);
+    },
+  );
+  await assert.rejects(
+    queryStructured('private prompt', schema, {
+      env: { OPENCODE_API_KEY: 'fake-not-sent' },
+      query: fake.query,
+      onMetadata: (m) => {
+        metadata = m;
+      },
+    }),
+    (e: unknown) => {
+      assert.ok(e instanceof StructuredModelExecutionError);
+      assert.ok(!(e instanceof StructuredOutputValidationError));
+      return true;
+    },
+  );
+  assert.deepEqual(metadata!.stopReasons, ['max_tokens', 'max_tokens']);
+  assert.deepEqual(metadata!.assistantErrors, ['max_output_tokens']);
+  assert.equal(metadata!.toolResultErrors, 1);
+  assert.equal(metadata!.modelUsage![0]!.inputTokens, 100);
+  assert.equal(metadata!.resultSubtype, 'error_max_turns');
+  assert.ok(!JSON.stringify(metadata).includes('private'));
+  assert.ok(fake.closed());
+  await assert.rejects(access(directory));
+});
+
+test('SDK 正常结构化结果仍校验；纯文本、缺少结果和越权工具不被挽救', async () => {
+  const env = { OPENCODE_API_KEY: 'fake-not-sent' };
+  const fake = sdk([sdkResult('success', data)]);
+  assert.deepEqual((await queryStructured('test', schema, { env, query: fake.query })).data, data);
+  for (const messages of [
+    [{ type: 'assistant', message: { content: [{ type: 'text', text: JSON.stringify(data) }] } }],
+    [sdkResult('success')],
+    [{ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash' }] } }],
+  ]) {
+    const invalid = sdk(messages);
+    await assert.rejects(queryStructured('test', schema, { env, query: invalid.query }));
+    assert.ok(invalid.closed());
+  }
+});
+
+test('已取消的调用不启动 SDK，且保持取消原因', async () => {
+  const controller = new AbortController();
+  const reason = new Error('cancelled-by-user');
+  controller.abort(reason);
+  const fake = sdk([], () => assert.fail('must not start'));
+  await assert.rejects(
+    queryStructured('test', schema, {
+      env: { OPENCODE_API_KEY: 'fake-not-sent' },
+      signal: controller.signal,
+      query: fake.query,
+    }),
+    (e) => e === reason,
   );
 });

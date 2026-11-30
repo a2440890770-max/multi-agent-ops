@@ -1,5 +1,13 @@
 # 业务 SQL 迁移
 
+> 2026-11-12 19:47（Asia/Shanghai）当前部署状态：本机业务库 `agent_ops` 已完成 0025，`applied=26, pending=0`。备份、35 张表数据一致性和服务健康均已核对；未触发任务或付费调用。见[正式应用记录](../../docs/acceptance/content-review-execution-2026-11-12.md#本机业务库应用记录)。下文早期“尚未应用”说明保留为阶段记录。
+
+2026-11-12：新增 `0024_d12_memory_context.sql`，尚未应用到现有业务库。迁移扩展记忆引用的调用/交付关联、内容/步骤依赖及失效标记，新增同轮待重跑记录；内容仍不可编辑或删除，仅允许首次追加撤销标记。内容插入从交付记录补齐依赖并拒绝失效旧稿，人工批准也增加门禁。已人工批准的原版本不因记忆撤销而失效，发布仍检查既有资格。本轮不启用 Content/Review 运行链或实际自动重跑。新 SQL 已在隔离库验证，部署前按下述流程备份并执行 `npm run db:migrate`，详见 [引用与撤销拦截验收](../../docs/acceptance/d12-memory-context-2026-11-12.md)。
+
+2026-11-10：`0016_d10_review_storage` 已按用户授权应用到本机业务库 `agent_ops`，应用后当时迁移状态为 17 项已应用、0 项待应用。新增 13 个字段、相关索引和触发器均已核对；业务数据指纹保持不变，部署前已备份并验证归档可读。此迁移不新增业务表、不启用 Content/Review 或自动修改。D12 后续迁移应用记录见 [D12 记忆治理迁移验收](../../docs/acceptance/d12-memory-migration-2026-11-10.md)。见 [存储设计与写入顺序](../../docs/architecture/review-storage.md)及[部署验收](../../docs/acceptance/d10-review-storage-2026-11-10.md)。
+
+2026-11-09：新增待部署的 `0015_d9_research_commands`，包含研究资料提交/版本两张表、registryRevision、不可变和授权/资料成对提交保护。仅在隔离临时实例验证，**尚未应用现有业务库**；不修改 `0000..0014`，也不启用 Research。详见[本批实现与验收](../../docs/acceptance/d9-research-commands-2026-11-09.md)。
+
 表定义位于 `backend/src/schema.ts`。`0000_d3_initial.sql` 对齐已有 D3 表：`teams`、`members`、`sessions`、`accounts`、`config_versions`、`audit_events`、`idempotency_records`，并保留原型 `tasks` 表。SQL、Drizzle 快照、迁移日志一起提交代码仓库，不提交本地数据或凭据。
 
 迁移负责建立结构和版本管理；D3 已接通管理员初始化、Session 登录与业务接口权限校验，见[认证说明](../../docs/infra/auth.md)。成员管理、配置和其他业务处理仍为占位。`0001_d4_task_metadata.sql` 为 `tasks` 增加 `created_by`、`team_id`、`current_step`、`error_message`，以及两个外键和查询索引；旧任务的新增字段允许为空，不自动推断创建人或团队。任务仍含 `needs_human` 状态，不等于共享契约中的完整任务模型；后续需通过新迁移升级，不能删除旧数据后重建。
@@ -123,6 +131,36 @@ npm run check
 
 `0013_d9_execution_limits.sql` 增加执行限制快照、有效执行累计时间、步骤技术重试次数及到期时间，新增任务预算及逐次调用记录。调用身份和终态不可改写，任务预算上限与历史调用次数不可重置。迁移只补结构，旧错误、版本和历史保持不变，不追溯伪造旧调用消耗；升级前需停止全部旧执行器。详见 [第二批验收](../../docs/acceptance/execution-limits.md)。
 
-## D9 研究存储
+## D9 第三批：研究持久化结构
 
-本 PR 追加 `0014_d9_research_persistence.sql` 和 `0015_d9_research_commands.sql`。它们建立榜单、选题、授权、网页登记及资料提交存储。启用 Research 前按既有备份和迁移流程执行 `npm run db:migrate`；运行时只检查存储就绪，不自动应用迁移。
+`0014_d9_research_persistence.sql` 新增热榜快照、任务唯一选题、单次消耗的研究授权、来源/材料登记快照及本地媒体索引五张表，扩展步骤冻结输入/输出/报告版本、SDK 调用关联、真实 Agent 配置和等待状态。复合外键及不可变触发器保护归属、选题和历史；新 attempt 可以引用原选题，但不能引用旧 attempt 报告。旧模拟字段和数据保留，新增步骤/调用字段对旧历史为空。
+
+2026-11-09 已按用户明确授权成功应用到本机业务库 `agent_ops`，核对五张新表、扩展字段、约束、索引及触发器后，迁移状态为 `applied=15, pending=0`；[应用与备份记录](../../docs/acceptance/d9-research-migration-2026-11-09.md)。未运行测试、类型检查或构建，不会自动抓榜或调用模型。生成 SQL 已调整复合唯一键与外键的创建顺序；自定义触发器不包含在 Drizzle 快照中。其他环境实际应用前需停止旧执行器并按已确认范围验证。完整结构、写入顺序及仍待接线的限制见[研究持久化说明](../../docs/architecture/research-persistence.md)。
+
+## D12 记忆治理与平台迁移（已应用）
+
+2026-11-11 同步恢复：`0023_d12_memory_recovery.sql` 已备份后应用到本机业务库，最新状态为 `applied=24, pending=0`。新增同步任务 `attempt_limit`，默认 4，保留历史累计次数；启动不会重置重试额度。核对机制、测试与备份见 [核对与恢复验收](../../docs/acceptance/d12-memory-inspection-2026-11-11.md)。
+
+2026-11-11 后续：`0022_d12_memory_immutable.sql` 已备份后应用到本机业务库，当前 `applied=23, pending=0`；状态收敛为 active/disabled/deleted，旧 pending_reconfirmation 保守转为 disabled（本机 0 条）。不修改记忆正文或记忆库，不调用外部模型。见 [状态管理验收](../../docs/acceptance/d12-memory-lifecycle-2026-11-11.md)。
+
+2026-11-11 补充：`0021_d12_memory_write.sql` 已在备份后应用到本机 `agent_ops`，当前 `applied=22, pending=0`。新增偏好整理任务表、来源快照字段与候选确认防重索引；写入及偏好整理范围、备份与验证见 [写入服务验收](../../docs/acceptance/d12-memory-write-2026-11-11.md)。下文保留 0017–0020 的历史应用记录。
+
+`0017_d12_memory_governance.sql` 新增 `memory_records`、`memory_versions`、`memory_sync_jobs`、`memory_index_entries`、`memory_context_refs` 五张治理表。只创建结构，不写记忆内容、不调用 Mem0/OpenAI。`0018_d12_douyin_platform.sql` 将新账号默认平台改为 `douyin`，把已有 accounts 平台值标记为 `legacy_weibo` 以保留历史但阻止继续走微博发布流程；将核实 JSON 字段迁至 `observedAccountId`，保留已有正文、发布快照及 URL。管理员重新登记后账号才切换为 douyin。`0019_d12_memory_scope_fk.sql` 将记忆归属复合外键改为同时核对 team/account；`0020_d12_context_ref_attempt.sql` 为上下文引用增加 attempt 归属。
+
+2026-11-10 已按用户明确要求应用到本机业务库 `agent_ops`；从 17 个已应用迁移升级 4 个版本，最终 `applied=21, pending=0`。五张表均已在 PostgreSQL 系统目录核对，共 76 列，初始均为 0 行；现有一条账号标记 `legacy_weibo`，未伪装为抖音；3 条发布核实历史的键均转换为 `observedAccountId`。应用前备份位于 [D12 记忆治理迁移验收](../../docs/acceptance/d12-memory-migration-2026-11-10.md)。迁移只完成结构与已有账号/核实 JSON 兼容转换，不代表 Memory Manager、同步 Worker、页面、Agent 接线或真实 Mem0 调用已完成。
+
+## 0025 Content / Review 执行链
+
+`0025_content_review_execution.sql` 为真实 Content 接受结果增加冻结输入、研究关联、轮次及实际 Skill 记录的输出守卫，并核对新执行链保存的策划包与接受结果一致。沿用 0016 三次修订与逐版审核约束，不新增表，不重置旧任务。已通过随机隔离库测试，并于 2026-11-12 19:47 备份后应用到本机业务库（26 项已应用、0 项待应用）；其他环境部署仍按既有备份、停旧执行器、迁移和服务恢复流程进行。见[运行链验收](../../docs/acceptance/content-review-execution-2026-11-12.md)。
+
+## 0026 Research 原文交接（本机业务库已应用）
+
+`0026_research_original_materials.sql` 新增 `ready_for_extraction` 决定并拒绝新 Research 输出中的旧报告字段；不修改历史记录、不增加表。启动检查要求此函数版本。先在独立临时 PostgreSQL 实例验证；2026-11-13 00:08（Asia/Shanghai）用户授权后，已完整备份并应用到本机业务库 `agent_ops`，当前 `applied=27, pending=0`。35 张业务表的数据及列定义均未变化，存储就绪检查通过；服务原本未启动并保持该状态。其他环境仍须应用迁移。见 [应用记录](../../docs/acceptance/research-original-materials-migration-2026-11-13.md)。
+
+## 0028 任务图片独立上传（本机已应用）
+
+`0028_task_publication_assets.sql` 增加任务级图片顺序表，保留旧版本素材选择并复制当前选择；原图内容版本字段改为可空，使无资料、无策划时也能上传。预览仍冻结有效批准、文案及有序原图；未决发布锁和跨任务隔离继续生效。已备份并应用到本机业务库，29 项已应用、0 项待应用，原业务表数据指纹一致。验证及备份见[独立上传验收](../../docs/acceptance/task-publication-images-2026-11-14.md)。
+
+## 0029 Research 分析失败恢复（本机已应用）
+
+`0029_research_analysis_recovery.sql` 增加 `awaiting_analysis` 等待状态、对应 Supervisor 决策和分析断点追加约束；将当前暂停且最新结果为 `ANALYSIS_FAILED` 的任务纠正到分析重试状态，不自动排队。已备份并应用，本机为 30 项已应用、0 项待应用。详见[分析恢复验收](../../docs/acceptance/research-analysis-recovery-2026-11-14.md)。

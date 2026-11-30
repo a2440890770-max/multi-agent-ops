@@ -11,12 +11,12 @@ function validAccount(v: unknown): v is Account {
     object(v) &&
     typeof v.id === 'string' &&
     typeof v.displayName === 'string' &&
-    v.platform === 'weibo' &&
+    (v.platform === 'douyin' || v.platform === 'legacy_weibo' || v.platform === 'weibo') &&
     ['unconfigured', 'valid', 'expired'].includes(v.authorizationStatus as string) &&
     typeof v.officialPublishAvailable === 'boolean' &&
     (v.platformAccountId === null ||
       (typeof v.platformAccountId === 'string' &&
-        /^[1-9][0-9]{0,19}$/.test(v.platformAccountId))) &&
+        /^[A-Za-z0-9_-]{1,128}$/.test(v.platformAccountId))) &&
     typeof v.manualPublishEnabled === 'boolean' &&
     Number.isSafeInteger(v.registrationVersion) &&
     Number(v.registrationVersion) >= 0
@@ -65,14 +65,14 @@ export function readManualPublicationEntry(taskId: string, signal: AbortSignal) 
       Number.isSafeInteger(v.revision),
   );
 }
-export function weiboUid(value: string): string | null {
+export function douyinAccountId(value: string): string | null {
   const text = value.trim();
-  if (/^[1-9][0-9]{0,19}$/.test(text)) return text;
+  if (/^[A-Za-z0-9_-]{1,128}$/.test(text)) return text;
   try {
     const url = new URL(text);
     if (
       url.protocol !== 'https:' ||
-      !['weibo.com', 'www.weibo.com'].includes(url.hostname) ||
+      !['douyin.com', 'www.douyin.com'].includes(url.hostname) ||
       url.port ||
       url.username ||
       url.password ||
@@ -80,7 +80,7 @@ export function weiboUid(value: string): string | null {
       url.hash
     )
       return null;
-    return /^\/u\/([1-9][0-9]{0,19})\/?$/.exec(url.pathname)?.[1] ?? null;
+    return /^\/user\/([A-Za-z0-9_-]{1,128})\/?$/.exec(url.pathname)?.[1] ?? null;
   } catch {
     return null;
   }

@@ -10,10 +10,12 @@ import type {
 import { readExecutionLimits, type ExecutionLimits } from './execution-config.js';
 import { pauseActiveTime, interruptCalls } from './execution-control.js';
 import { AuthError } from './auth.js';
+import { enqueuePreferenceExtraction } from './memory/preference-extraction.js';
 import { invalidateApproval, lockEditorialTeam } from './editorial-state.js';
 import type { createBusinessDatabase } from './database.js';
 import { activeAttempt, attemptModel, mockStages, stepModel } from './execution-model.js';
 import { AgentConfigurationSchema, type AgentConfiguration } from './agent-execution-config.js';
+import { findEditorialResumeStep, resumeEditorial } from './editorial-execution-service.js';
 import {
   auditEvents,
   clarificationAnswers,
@@ -205,6 +207,10 @@ export class TaskExecutionService {
                 ),
               )
           : [];
+        const editorialRetry =
+          kind === 'retry' && this.options.executorMode === 'agent' && previous
+            ? await findEditorialResumeStep(tx, task, previous)
+            : undefined;
         let action: string;
         if (kind === 'clarify') {
           if (this.options.executorMode === 'disabled')
@@ -253,6 +259,7 @@ export class TaskExecutionService {
             };
           });
           await tx.insert(clarificationAnswers).values(answers);
+          await enqueuePreferenceExtraction(tx, task);
           const updated = questions.map((question) => ({
             ...question,
             answer:
@@ -356,6 +363,17 @@ export class TaskExecutionService {
             })
             .where(eq(tasks.id, taskId));
           action = 'attempt.stopped';
+        } else if (editorialRetry && previous) {
+          if (previous.id !== body.previousAttemptId || body.restartTerminated)
+            throw new AuthError(409, 'INVALID_STATE', '当前执行尝试已变化，请刷新后重新执行。');
+          if (body.simulationScenario)
+            throw new AuthError(
+              400,
+              'VALIDATION_ERROR',
+              '真实执行不接受模拟情形，请刷新任务详情。',
+            );
+          await resumeEditorial(tx, { task, attempt: previous, now }, editorialRetry);
+          action = 'attempt.editorial_resumed';
         } else {
           if (kind === 'retry' && previous?.executorMode === 'agent') {
             const [selection] = await tx
@@ -603,7 +621,13 @@ export class TaskExecutionService {
             .select({ step: executionSteps, outputId: taskContents.id })
             .from(executionSteps)
             .innerJoin(executionAttempts, eq(executionAttempts.id, executionSteps.attemptId))
-            .leftJoin(taskContents, eq(taskContents.originAttemptId, executionAttempts.id))
+            .leftJoin(
+              taskContents,
+              and(
+                eq(taskContents.originAttemptId, executionAttempts.id),
+                sql`(${taskContents.contentStepId} = ${executionSteps.id} OR (${taskContents.contentStepId} IS NULL AND ${taskContents.plan} IS NULL))`,
+              ),
+            )
             .where(eq(executionAttempts.taskId, taskId))
             .orderBy(desc(executionAttempts.attemptNo), executionSteps.ordinal);
           const limit = query.limit ?? 20;

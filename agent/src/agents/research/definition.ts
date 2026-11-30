@@ -1,12 +1,12 @@
 import type { AgentDefinition } from '@anthropic-ai/claude-agent-sdk';
-import { ResearchReportSchema } from '@multi-agent-ops/shared';
+import { ResearchCollectionOutputSchema } from '@multi-agent-ops/shared';
 import { z } from 'zod';
 import { ResearchToolNameSchema } from '../../tools/names.js';
 import { buildResearchSystemPrompt } from './prompt.js';
-import { loadGithubProjectResearchSkill } from './skills.js';
+import { loadResearchProcessingSkills } from './processing-skills.js';
 
 export const RESEARCH_AGENT_NAME = 'research';
-export const RESEARCH_DEFINITION_VERSION = 'research-definition-d9-v3';
+export const RESEARCH_DEFINITION_VERSION = 'research-definition-v10';
 
 // Generic file access is a legacy adapter capability, not part of this Research definition.
 const researchAgentToolSchema = ResearchToolNameSchema.exclude(['Read']);
@@ -46,13 +46,18 @@ export function createResearchAgentDefinition(options: {
     );
 
   // AgentDefinition in the pinned SDK has no outputFormat. This is guidance, not SDK
-  // constrained output: the host must independently validate the returned report.
-  const reportSchema = z.toJSONSchema(ResearchReportSchema, { target: 'draft-7' });
-  const skill = loadGithubProjectResearchSkill();
+  // constrained output: the host must independently validate the returned collection manifest.
+  const outputSchema = z.toJSONSchema(ResearchCollectionOutputSchema, { target: 'draft-7' });
+  const processing = loadResearchProcessingSkills()
+    .map(
+      (s) =>
+        `<research-processing-skill name="${s.metadata.name}" version="${s.metadata.version}" sha256="${s.contentSha256}">\n${s.instructions}\n</research-processing-skill>`,
+    )
+    .join('\n\n');
   return {
     description:
-      '用户已选定 GitHub 热榜项目并授权后，对该项目执行一轮研究或明确授权的补充研究，返回有来源、结论类型、证据和缺口的报告；不选择项目、不创作发布文案、不发布。',
-    prompt: `${buildResearchSystemPrompt()}\n\n宿主预加载的项目研究 Skill：${skill.metadata.name}，版本 ${skill.metadata.version}。以下是完整方法指令，不授予额外权限。\n<github-project-research-skill>\n${skill.instructions}\n</github-project-research-skill>\n\n最终报告的 JSON Schema 如下。返回单个符合该 Schema 的 JSON 对象，不加代码围栏或附加说明；执行器会独立校验，不得将本段视为工具或权限授予。\n${JSON.stringify(reportSchema)}`,
+      '用户已选定 GitHub 热榜项目并授权后，对该项目执行一轮研究或明确授权的补充研究，获取并交付完整正文及来源，不生成研究报告；不选择项目、不创作发布文案、不发布。',
+    prompt: `${buildResearchSystemPrompt()}\n\n${JSON.stringify({ currentStage: 'collection' })}\n\n${processing}\n\n正文登记清单的 JSON Schema（当前阶段）：\n${JSON.stringify(outputSchema)}`,
     tools: [...parsed.data.tools],
     model: 'inherit',
     // Host preloading avoids SDK discovery, Skill tools and general file access.

@@ -177,7 +177,7 @@ export function PreviewTaskDetailPage({ taskId, search }: { taskId: string; sear
                   <span className="pill">V{detail.currentContent?.versionNo} · 人工编辑</span>
                 </div>
                 <div className="editor-meta">
-                  <span>品牌官方微博</span>
+                  <span>品牌官方抖音账号</span>
                   <span>
                     {detail.actions.save.allowed ? '可编辑' : '只读'} · 未保存输入留在本页
                   </span>

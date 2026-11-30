@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { and, desc, eq, or, sql } from 'drizzle-orm';
+import { ResearchAuthorizationScopeSchema } from '@multi-agent-ops/shared';
 import type {
   Account,
   OperationParams,
@@ -17,6 +18,7 @@ import type {
   PublicationStatus,
 } from '@multi-agent-ops/shared';
 import { AuthError } from './auth.js';
+import { enqueuePreferenceExtraction } from './memory/preference-extraction.js';
 import type { createBusinessDatabase } from './database.js';
 import {
   accounts,
@@ -42,6 +44,7 @@ import {
 import { activeAttempt, attemptModel, contentModel } from './execution-model.js';
 import { TaskTerminationService } from './task-termination-service.js';
 import { TaskExecutionService } from './task-execution-service.js';
+import { findEditorialResumeStep } from './editorial-execution-service.js';
 import { ResearchCommandService } from './research-command-service.js';
 import { ResearchReadService } from './research-read-service.js';
 import { EditorialService } from './editorial-service.js';
@@ -55,7 +58,7 @@ import { PublicationSender } from './publication-sender.js';
 import type { SimulationPublicationAdapter } from './publication-sender.js';
 import { PublicationService } from './publication-service.js';
 import { publicationModel } from './publication-model.js';
-import { reviewEligible } from './manual-review.js';
+import { contentApprovalIssues, planRecheckEligible, reviewEligible } from './manual-review.js';
 
 type Database = ReturnType<typeof createBusinessDatabase>['db'];
 type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0];
@@ -76,6 +79,7 @@ function taskDetail(
     publicationStatus?: PublicationStatus | null;
     publicationSendClaimed?: boolean;
     review?: ReviewCycle | null;
+    canRecheckPlan?: boolean;
     approval?: Approval | null;
     decision?: ManualDecision | null;
     configVersion?: number | null;
@@ -92,6 +96,9 @@ function taskDetail(
   const unavailable = { allowed: false, reason: '该操作尚未实现。' };
   const editingLocked =
     activeAttempt(task.executionStatus ?? '') || !!(attempt && activeAttempt(attempt.status));
+  const memoryInputBlocked =
+    !!content?.memoryInvalidatedAt || attempt?.error?.code === 'MEMORY_CONTEXT_REVOKED';
+  const memoryBlockedReason = '记忆依据已撤销，受影响内容不能继续编辑、审核或批准，请重新执行。';
   const detail: TaskDetail = {
     task: {
       id: task.id,
@@ -146,12 +153,17 @@ function taskDetail(
     },
     actions: {
       save: {
-        allowed: task.lifecycle === 'open' && !editingLocked,
-        reason: editingLocked
-          ? '请先停止或等待当前执行完成。'
-          : task.lifecycle !== 'open'
-            ? '任务已结束。'
-            : null,
+        allowed:
+          task.lifecycle === 'open' && !editingLocked && !memoryInputBlocked && !content?.plan,
+        reason: memoryInputBlocked
+          ? memoryBlockedReason
+          : content?.plan
+            ? '图文策划包含标题和研究引用，不能通过纯文案编辑覆盖。'
+            : editingLocked
+              ? '请先停止或等待当前执行完成。'
+              : task.lifecycle !== 'open'
+                ? '任务已结束。'
+                : null,
       },
       start: {
         allowed: enabled && task.lifecycle === 'open' && !attempt && task.executionStatus === null,
@@ -193,23 +205,36 @@ function taskDetail(
         allowed:
           task.lifecycle === 'open' &&
           !!content &&
-          content.sourceKind === 'manual' &&
-          !editingLocked,
-        reason:
-          content?.sourceKind !== 'manual'
-            ? '请先人工编辑并保存文案。'
-            : editingLocked
-              ? '请先结束当前执行。'
-              : null,
+          (content.plan ? !!workflow.canRecheckPlan : content.sourceKind === 'manual') &&
+          !editingLocked &&
+          !memoryInputBlocked,
+        reason: memoryInputBlocked
+          ? memoryBlockedReason
+          : workflow.canRecheckPlan
+            ? null
+            : content?.plan
+              ? '当前完整策划沿用 Review 审核结果；换号后可按当前账号复核原批准策划。'
+              : content?.sourceKind !== 'manual'
+                ? '请先人工编辑并保存文案。'
+                : editingLocked
+                  ? '请先结束当前执行。'
+                  : null,
       },
       approve: {
         allowed:
           task.lifecycle === 'open' &&
+          !memoryInputBlocked &&
           !editingLocked &&
           workflow.review?.currentVersionId === content?.id &&
           workflow.review?.configVersion === workflow.configVersion &&
-          reviewEligible(workflow.review, workflow.decision),
-        reason: '需完成当前版本的基础审核并解决阻断及主观意见。',
+          reviewEligible(workflow.review, workflow.decision) &&
+          !!content &&
+          !contentApprovalIssues(content, workflow.forbiddenTopics ?? []).length,
+        reason: memoryInputBlocked
+          ? memoryBlockedReason
+          : content?.plan
+            ? '需当前策划版本通过 Review 并满足当前账号规则。'
+            : '需完成当前版本的基础审核并解决阻断及主观意见。',
       },
       publish: unavailable,
       manual_publish_entry: unavailable,
@@ -287,6 +312,7 @@ export class TaskService {
       researchPolicy?: import('@multi-agent-ops/shared').ResearchAuthorizationPolicy;
       stepDelayMs?: number;
       executionLimits?: import('./execution-config.js').ExecutionLimits;
+      repositoryTemporalRecovery?: boolean;
       simulationPublicationAdapter?: SimulationPublicationAdapter;
     } = {},
   ) {}
@@ -415,6 +441,13 @@ export class TaskService {
       (connection, id, actor) => this.read(connection, id, actor),
       this.options,
     ).handle(input);
+  }
+  acceptResearchGaps(input: Parameters<ResearchCommandService['acceptGaps']>[0]) {
+    return new ResearchCommandService(
+      this.db,
+      (connection, id, actor) => this.read(connection, id, actor),
+      this.options,
+    ).acceptGaps(input);
   }
   listResearchResults(input: Parameters<ResearchReadService['list']>[0]) {
     return new ResearchReadService(this.db, (context) => this.get(context)).list(input);
@@ -788,6 +821,22 @@ export class TaskService {
               .orderBy(desc(executionSteps.ordinal))
               .limit(1)
           : [];
+      const [priorApprovedReview] =
+        row.content?.plan && row.approval?.status === 'invalidated'
+          ? await connection
+              .select({ data: taskReviews.data })
+              .from(taskReviews)
+              .where(
+                and(eq(taskReviews.taskId, taskId), eq(taskReviews.id, row.approval.reviewCycleId)),
+              )
+          : [];
+      const canRecheckPlan =
+        (!row.review || row.review.configVersion !== row.configVersion) &&
+        planRecheckEligible(
+          row.content ? contentModel(row.content) : null,
+          row.approval,
+          priorApprovedReview?.data,
+        );
       const detail = taskDetail(
         row.task,
         row.account,
@@ -810,6 +859,7 @@ export class TaskService {
             : null,
           publicationSendClaimed: !!sendClaim,
           review: row.review,
+          canRecheckPlan,
           approval: row.approval,
           configVersion: row.configVersion,
           forbiddenTopics: row.forbiddenTopics,
@@ -817,6 +867,14 @@ export class TaskService {
         },
       );
       if (detail.agentExecution && row.attempt?.executorMode === 'agent') {
+        const editorialRetry =
+          this.options.executorMode === 'agent' &&
+          row.task.lifecycle === 'open' &&
+          !row.task.activePublishOperationId &&
+          !row.task.publishedOperationId
+            ? await findEditorialResumeStep(connection, row.task, row.attempt)
+            : undefined;
+        if (editorialRetry) detail.agentExecution.editorialRetryStage = editorialRetry.role;
         const [pending] = await connection
           .select()
           .from(researchAuthorizations)
@@ -827,7 +885,11 @@ export class TaskService {
             ),
           );
         const [report] = await connection
-          .select({ id: executionSteps.resultId, version: executionSteps.resultVersion })
+          .select({
+            id: executionSteps.resultId,
+            version: executionSteps.resultVersion,
+            authorizationId: executionSteps.authorizationId,
+          })
           .from(executionSteps)
           .where(
             and(
@@ -855,12 +917,38 @@ export class TaskService {
               ? 'Research 执行链尚未接通。'
               : '当前任务状态不支持此研究操作。',
         });
+        const [reportAuthorization] = report?.authorizationId
+          ? await connection
+              .select({ scope: researchAuthorizations.scope })
+              .from(researchAuthorizations)
+              .where(
+                and(
+                  eq(researchAuthorizations.id, report.authorizationId),
+                  eq(researchAuthorizations.attemptId, row.attempt.id),
+                ),
+              )
+          : [];
+        const retryPlan = reportAuthorization
+          ? ResearchAuthorizationScopeSchema.parse(reportAuthorization.scope).sourcePlan
+          : undefined;
         detail.agentExecution.research = {
+          ...(retryPlan
+            ? {
+                retrySourcePlan: {
+                  ...(retryPlan.repositoryAnalysis
+                    ? { repositoryAnalysis: retryPlan.repositoryAnalysis }
+                    : {}),
+                  mode: retryPlan.mode,
+                  skipSourceIds: retryPlan.skipSourceIds,
+                  continueWithAvailable: retryPlan.continueWithAvailable,
+                },
+              }
+            : {}),
           selectedProject: selection?.project ?? null,
           pendingAuthorization: pending
             ? { id: pending.id, mode: pending.mode, baseResultId: pending.baseResultId }
             : null,
-          latestReport:
+          latestResult:
             report?.id && report.version ? { id: report.id, version: report.version } : null,
           actions: {
             selectProject: action(
@@ -872,7 +960,10 @@ export class TaskService {
                 !!hot?.snapshot.list.items.length,
             ),
             retryResearch: action(
-              baseAllowed && !!selection && ['failed', 'cancelled'].includes(row.attempt.status),
+              baseAllowed &&
+                !editorialRetry &&
+                !!selection &&
+                ['failed', 'cancelled', 'awaiting_research_retry'].includes(row.attempt.status),
             ),
             supplementResearch: action(
               baseAllowed &&
@@ -880,7 +971,9 @@ export class TaskService {
                 !!selection &&
                 !!report &&
                 !pending &&
-                ['awaiting_materials', 'awaiting_content'].includes(row.attempt.status),
+                ['awaiting_materials', 'awaiting_analysis', 'awaiting_content'].includes(
+                  row.attempt.status,
+                ),
             ),
           },
         };
@@ -1038,6 +1131,7 @@ export class TaskService {
           })
           .returning();
         if (!task) throw new Error('task insert failed');
+        await enqueuePreferenceExtraction(tx, task);
         const data = taskDetail(
           task,
           account ?? null,

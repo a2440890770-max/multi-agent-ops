@@ -1,6 +1,8 @@
 import { and, desc, eq, lt, isNotNull } from 'drizzle-orm';
 import {
   ResearchAcceptedResultSchema,
+  validateResearchExtractionResult,
+  ResearchRequestSchema,
   ResearchSubmissionRecordSchema,
   type OperationQueries,
   type ResponseModels,
@@ -21,6 +23,54 @@ type Database = ReturnType<typeof createBusinessDatabase>['db'];
 type Context = { taskId: string; actor: Session['member'] };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const notFound = () => new AuthError(404, 'NOT_FOUND', '研究记录不存在或不可访问。');
+
+/** Read-only projection of immutable historical records; never accepts a legacy model output. */
+export function readStoredResearchMaterials(value: unknown, frozenInput: unknown) {
+  if (
+    value &&
+    typeof value === 'object' &&
+    'extraction' in value &&
+    value.extraction &&
+    typeof value.extraction === 'object' &&
+    'repositoryAnalysis' in value.extraction
+  )
+    return validateResearchExtractionResult(value);
+  const current = ResearchAcceptedResultSchema.safeParse(
+    value && typeof value === 'object'
+      ? Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'extraction'))
+      : value,
+  );
+  if (current.success) return current.data;
+  const stored = value as Record<string, unknown> | null;
+  const input = frozenInput as Record<string, unknown> | null;
+  const request = ResearchRequestSchema.safeParse(input?.request);
+  if (stored && 'report' in stored && request.success) {
+    const projected = ResearchAcceptedResultSchema.safeParse({
+      schemaVersion: '2.0',
+      id: stored.id,
+      version: stored.version,
+      parentResultId: stored.parentResultId,
+      execution: stored.execution,
+      authorizationId: stored.authorizationId,
+      selectedProject: stored.selectedProject,
+      status: 'partial',
+      request: request.data,
+      sources: stored.sources,
+      materials: stored.materials,
+      toolAttempts: stored.toolAttempts,
+      metadata: stored.metadata,
+      warnings: [
+        {
+          code: 'HISTORICAL_MATERIALS',
+          message: '历史记录仅展示已保存的原文，未执行新版全文获取流程。',
+          relatedRefs: [],
+        },
+      ],
+    });
+    if (projected.success) return projected.data;
+  }
+  throw new AuthError(409, 'INVALID_STATE', '这份研究记录无法按正文契约读取。');
+}
 export class ResearchReadService {
   constructor(
     private db: Database,
@@ -49,7 +99,7 @@ export class ResearchReadService {
           throw new Error();
         before = cursor.before;
       } catch {
-        throw new AuthError(400, 'VALIDATION_ERROR', '报告分页位置无效或执行尝试已变化。');
+        throw new AuthError(400, 'VALIDATION_ERROR', '正文资料分页位置无效或执行尝试已变化。');
       }
     }
     const limit = input.query.limit ?? 20;
@@ -69,16 +119,16 @@ export class ResearchReadService {
       .limit(limit + 1);
     const items = rows
       .slice(0, limit)
-      .filter((r) => r.validatedOutput && 'report' in r.validatedOutput)
+      .filter((r) => r.validatedOutput && 'materials' in r.validatedOutput)
       .map((r) => {
-        const result = ResearchAcceptedResultSchema.parse(r.validatedOutput);
+        const result = readStoredResearchMaterials(r.validatedOutput, r.frozenInput);
         return {
           id: result.id,
           attemptId,
           version: result.version,
           parentResultId: result.parentResultId,
-          status: result.report.status,
-          summary: result.report.summary,
+          status: result.status,
+          materialCount: result.materials.length,
           createdAt: r.finishedAt!.toISOString(),
         };
       });
@@ -95,7 +145,7 @@ export class ResearchReadService {
   async get(input: Context & { resultId: string }): Promise<ResponseModels['ResearchResult']> {
     await this.read(input);
     const [row] = await this.db
-      .select({ result: executionSteps.validatedOutput })
+      .select({ result: executionSteps.validatedOutput, input: executionSteps.frozenInput })
       .from(executionSteps)
       .innerJoin(executionAttempts, eq(executionSteps.attemptId, executionAttempts.id))
       .where(
@@ -105,8 +155,8 @@ export class ResearchReadService {
           eq(executionSteps.status, 'completed'),
         ),
       );
-    if (!row?.result || !('report' in row.result)) throw notFound();
-    return ResearchAcceptedResultSchema.parse(row.result);
+    if (!row?.result || !('materials' in row.result)) throw notFound();
+    return readStoredResearchMaterials(row.result, row.input);
   }
   async submission(
     input: Context & { submissionId: string },

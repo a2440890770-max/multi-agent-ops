@@ -4,7 +4,7 @@ import { z } from 'zod';
 import {
   ResearchAcceptedResultSchema,
   ResearchContextSchema,
-  ResearchReportSchema,
+  ResearchCollectionOutputSchema,
   SupervisorContextSchema,
 } from '@multi-agent-ops/shared';
 import {
@@ -18,10 +18,10 @@ import {
   RESEARCH_DEFINITION_VERSION,
   ResearchConfigurationError,
   ResearchSkillError,
-  loadGithubProjectResearchSkill,
-  getGithubProjectResearchSkillMetadata,
+  getResearchSkillMetadata,
   type ResearchIntegrationOptions,
 } from './index.js';
+import { loadResearchProcessingSkills } from './agents/research/processing-skills.js';
 import { loadResearchAgentFixture } from './test-fixtures/research.js';
 
 const fixture = loadResearchAgentFixture();
@@ -56,11 +56,9 @@ test('原生子 Agent 定义包含正式规则和报告 Schema，权限与输出
   assert.equal(def.maxTurns, 6);
   assert.equal('outputFormat' in def, false);
   const embedded = JSON.parse(def.prompt.slice(def.prompt.lastIndexOf('\n') + 1));
-  assert.deepEqual(embedded, z.toJSONSchema(ResearchReportSchema, { target: 'draft-7' }));
-  const reportShape = z
-    .object({ properties: z.object({ status: z.object({ enum: z.array(z.string()) }) }) })
-    .parse(embedded);
-  assert.deepEqual(reportShape.properties.status.enum, ['completed', 'partial']);
+  assert.deepEqual(embedded, z.toJSONSchema(ResearchCollectionOutputSchema, { target: 'draft-7' }));
+  assert.equal('report' in embedded.properties!, false);
+  assert.deepEqual(Object.keys(embedded.properties!), ['schemaVersion', 'materialIds']);
 });
 
 test('定义拒绝继承式工具缺省、通用工具、通配符、重复工具及运行配置覆盖', () => {
@@ -89,14 +87,17 @@ test('定义拒绝继承式工具缺省、通用工具、通配符、重复工�
   assert.deepEqual(createResearchAgentDefinition({ tools: [], maxTurns: 1 }).tools, []);
 });
 
-test('项目 Skill 实际预加载完整内容，返回的元数据副本不影响后续配置', () => {
-  const loaded = loadGithubProjectResearchSkill();
+test('活动 Research Skills 实际预加载完整内容，元数据副本不影响后续配置', () => {
+  const loaded = loadResearchProcessingSkills();
   const definition = createResearchAgentDefinition({ tools: [], maxTurns: 1 });
-  assert.ok(definition.prompt.includes(loaded.instructions));
-  const metadata = getGithubProjectResearchSkillMetadata();
-  metadata.requiredSections.pop();
-  metadata.version = 'tampered';
-  assert.deepEqual(getGithubProjectResearchSkillMetadata(), loaded.metadata);
+  for (const skill of loaded) assert.ok(definition.prompt.includes(skill.instructions));
+  const metadata = getResearchSkillMetadata();
+  metadata[0]!.requiredSections.push({ id: 'tampered', title: '伪造章节' });
+  metadata[0]!.version = 'tampered';
+  assert.deepEqual(
+    getResearchSkillMetadata(),
+    loaded.map((skill) => skill.metadata),
+  );
   assert.deepEqual(definition.skills, []);
 });
 
@@ -122,10 +123,10 @@ test('Skill 配置不一致在消耗授权或接收结果前被拒绝', async ()
       c.runtimeContext.skills[0]!.version = 'old';
     },
     (c: typeof researchContext) => {
-      c.runtimeContext.skills[0]!.requiredSections.pop();
+      c.runtimeContext.skills[0]!.requiredSections.push({ id: 'old-section', title: '旧报告章节' });
     },
     (c: typeof researchContext) => {
-      c.runtimeContext.skills[0]!.requiredSections[0]!.title = '伪造章节';
+      c.runtimeContext.skills[0]!.requiredSections.push({ id: 'forged', title: '伪造章节' });
     },
     (c: typeof researchContext) => {
       c.runtimeContext.skills.push({
@@ -237,10 +238,7 @@ test('报告接收独立校验共享契约及实际 Prompt 版本，无隐式重
     rawResult: { status: 'completed' },
     signal: new AbortController().signal,
   };
-  assert.equal(
-    (await createResearchIntegration(input).acceptResult(request)).report.status,
-    'completed',
-  );
+  assert.equal((await createResearchIntegration(input).acceptResult(request)).status, 'completed');
   assert.equal(calls, 1);
   const wrong = options();
   wrong.acceptResult = async () => ResearchAcceptedResultSchema.parse(fixture.result);
@@ -251,7 +249,7 @@ test('报告接收独立校验共享契约及实际 Prompt 版本，无隐式重
   const forged = options();
   forged.acceptResult = async (req) => {
     const r = await raw(req);
-    r.report.evidence[0]!.materialId = 'not-registered';
+    r.materials[0]!.sourceId = 'not-registered';
     return r;
   };
   await assert.rejects(createResearchIntegration(forged).acceptResult(request));

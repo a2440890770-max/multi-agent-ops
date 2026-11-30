@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Overview } from './pages/Overview.js';
-import { Memories, Evaluations, Settings } from './pages/Workspace.js';
+import { Evaluations, Settings } from './pages/Workspace.js';
+import { Memories } from './pages/Memories.js';
 import { Tasks } from './pages/Tasks.js';
 import { CreateTask } from './pages/CreateTask.js';
 import { Login } from './pages/Login.js';
@@ -53,9 +54,11 @@ export function App() {
     };
   }, []);
   const path = location.split('?')[0]!;
-  const protectedPage = ['/tasks', '/previews', '/memories', '/evaluations', '/settings'].some(
-    (prefix) => path === prefix || path.startsWith(prefix + '/'),
-  );
+  const protectedPage =
+    path === '/evaluations' ||
+    ['/tasks', '/previews', '/memories', '/settings'].some(
+      (prefix) => path === prefix || path.startsWith(prefix + '/'),
+    );
   useEffect(() => {
     if (protectedPage && auth.status === 'anonymous')
       navigateTo('/login?next=' + encodeURIComponent(location), true);
@@ -93,9 +96,11 @@ export function App() {
         search={location.split('?')[1] ?? ''}
       />
     );
-  else if (path === '/memories') page = <Memories />;
-  else if (path === '/evaluations' || /^\/evaluations\/[^/]+\/blind$/.test(path))
-    page = <Evaluations blind={path.endsWith('/blind')} />;
+  else if (path === '/memories')
+    page = (
+      <Memories key={`${auth.session?.member.teamId}:${auth.session?.member.id}:${location}`} />
+    );
+  else if (path === '/evaluations') page = <Evaluations />;
   else if (path === '/settings') page = <Settings role={auth.session?.member.role ?? 'operator'} />;
   else
     page = (
@@ -148,7 +153,7 @@ export function App() {
         <div className="account-card">
           <span className="avatar">微</span>
           <div>
-            <strong>微博运营账号</strong>
+            <strong>抖音运营账号</strong>
             <small>在任务详情查看绑定状态</small>
           </div>
         </div>
@@ -191,20 +196,27 @@ export function App() {
                     : path === '/tasks/new'
                       ? '创建任务'
                       : '任务详情'
-                  : '业务页面预览'}
+                  : path === '/memories'
+                    ? '记忆管理'
+                    : '业务页面预览'}
           </span>
         </header>
-        {path !== '/' && path !== '/login' && !liveTaskPage && auth.status === 'authenticated' && (
-          <div className="preview-banner">
-            {path === '/settings' ? (
-              <>目标账号登记与基础配置已接入真实保存；成员管理与官方授权入口仍为预览。</>
-            ) : (
-              <>
-                <span>业务预览</span>登录身份已验证；业务内容使用示例数据，操作不会保存或实际发布。
-              </>
-            )}
-          </div>
-        )}
+        {path !== '/' &&
+          path !== '/login' &&
+          path !== '/memories' &&
+          !liveTaskPage &&
+          auth.status === 'authenticated' && (
+            <div className="preview-banner">
+              {path === '/settings' ? (
+                <>账号登记、基础配置与本机浏览器会话已接入；成员管理与官方授权入口仍为预览。</>
+              ) : (
+                <>
+                  <span>业务预览</span>
+                  登录身份已验证；业务内容使用示例数据，操作不会保存或实际发布。
+                </>
+              )}
+            </div>
+          )}
         {path !== '/login' && auth.message && <Notice tone="warning">{auth.message}</Notice>}
         {page}
       </main>

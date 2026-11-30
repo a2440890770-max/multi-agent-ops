@@ -150,7 +150,7 @@ test('一个标签页退出后，另一标签页收到身份变化并返回登�
   const other = await context.newPage();
   const second = await mockAuth(other);
   await other.goto('/settings');
-  await expect(other.getByRole('heading', { name: '此页面仅管理员可用' })).toBeVisible();
+  await expect(other.getByRole('heading', { name: '目标账号与发布浏览器' })).toBeVisible();
   second.state.authenticated = false;
   await page.getByRole('button', { name: '退出登录', exact: true }).click();
   await expect(page).toHaveURL(/\/login$/);

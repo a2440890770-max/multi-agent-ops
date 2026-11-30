@@ -55,7 +55,7 @@ export function ManualPublicationGuide({ operation }: { operation: PublishOperat
           </div>
           {phase === 'copied' && (
             <Notice tone="success">
-              已复制冻结文案，保留原始空格和换行。请在微博粘贴后再次核对内容。
+              已复制冻结文案，保留原始空格和换行。请在抖音粘贴后再次核对内容。
             </Notice>
           )}
           {phase === 'failed' && (
@@ -70,21 +70,21 @@ export function ManualPublicationGuide({ operation }: { operation: PublishOperat
             <h4 id="manual-publication-guide-title">人工发布指引</h4>
             <ol>
               <li>
-                登录微博，核对当前账号为“{snapshot.account.displayName}”（UID：
+                登录抖音，核对当前账号为“{snapshot.account.displayName}”（账号标识：
                 {snapshot.account.platformAccountId}），与上方交接账号主页一致后再继续。
               </li>
-              <li>点击“复制冻结文案”，将正文粘贴到微博发布编辑器。复制内容仅包含冻结原文。</li>
+              <li>点击“复制冻结文案”，将正文粘贴到抖音发布编辑器。复制内容仅包含冻结原文。</li>
               <li>
                 对照冻结文案逐字核对，包括空格、换行和首尾内容。若需修改，请先停止原交接并回填“明确未发布”，解锁后保存新版本、重新审核批准。
               </li>
-              <li>确认账号与内容无误后，由有权限的人员在微博手动发布。</li>
+              <li>确认账号与内容无误后，由有权限的人员在抖音手动发布。</li>
               <li>
-                发布后打开该条微博，核对发布账号和实际内容并保存该条微博的链接，返回本页面回填结果。
+                发布后打开该条抖音，核对发布账号和实际内容并保存该条抖音的链接，返回本页面回填结果。
                 若内容与批准版不一致，请保留差异，不能视为批准版发布成功。
               </li>
             </ol>
             <Notice>
-              复制文案或打开账号主页不会发布微博，也不会改变任务发布状态。发布后请在下方回填实际账号、正文和单条微博链接并人工确认。
+              复制文案或打开账号主页不会发布抖音，也不会改变任务发布状态。发布后请在下方回填实际账号、正文和单条抖音链接并人工确认。
               如已手动发布，请保存链接并避免重复发布。
             </Notice>
           </section>

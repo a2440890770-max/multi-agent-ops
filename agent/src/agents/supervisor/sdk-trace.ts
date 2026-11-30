@@ -91,7 +91,7 @@ export function createSupervisorSdkTrace() {
       if (state === 'allowed') trace.structuredToolAllowed++;
       if (state === 'denied') trace.structuredToolDenied++;
     },
-    tokens(limit: number, observed: number, uniqueMessages: number) {
+    tokens(limit: number | null, observed: number, uniqueMessages: number) {
       trace.tokenObservation = { limit, observed, uniqueMessages };
     },
     outputRejected(code: string, diagnostic?: StructuredOutputDiagnostic) {
@@ -107,6 +107,9 @@ export function createSupervisorSdkTrace() {
         issues: diagnostic?.issues ?? [],
         ...(code === 'SUPERVISOR_REFERENCE_INVALID' && diagnostic?.referenceFailure
           ? { referenceFailure: diagnostic.referenceFailure }
+          : {}),
+        ...(diagnostic?.reviewReferenceFailure
+          ? { reviewReferenceFailure: diagnostic.reviewReferenceFailure }
           : {}),
       });
       if (parsed.success) trace.outputRejections!.push(parsed.data);

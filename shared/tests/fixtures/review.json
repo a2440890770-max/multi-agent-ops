@@ -1,0 +1,275 @@
+{
+  "execution": {
+    "taskId": "task-1",
+    "attemptId": "attempt-1",
+    "stepId": "review-step-1",
+    "inputSnapshotId": "snapshot-1"
+  },
+  "selectedProject": {
+    "selectionId": "selection-1",
+    "candidateId": "candidate-1",
+    "hotListSnapshotId": "hot-list-1",
+    "name": "owner/project",
+    "repositoryUrl": "https://github.com/owner/project"
+  },
+  "content": {
+    "id": "content-1",
+    "version": 1,
+    "revisionRound": 0,
+    "plan": {
+      "schemaVersion": "1.0",
+      "projectName": "owner/project",
+      "title": "本地搜索工具介绍",
+      "body": "介绍一个本地搜索工具。",
+      "projectLink": "https://github.com/owner/project",
+      "claimRefs": [
+        {
+          "claimId": "fact-1",
+          "role": "fact"
+        }
+      ]
+    }
+  },
+  "researchResult": {
+    "id": "research-1",
+    "version": 1,
+    "parentResultId": null,
+    "execution": {
+      "taskId": "task-1",
+      "attemptId": "attempt-1",
+      "stepId": "research-step-1",
+      "inputSnapshotId": "snapshot-1"
+    },
+    "authorizationId": "auth-1",
+    "selectedProject": {
+      "selectionId": "selection-1",
+      "candidateId": "candidate-1",
+      "hotListSnapshotId": "hot-list-1",
+      "name": "owner/project",
+      "repositoryUrl": "https://github.com/owner/project"
+    },
+    "sources": [
+      {
+        "id": "source-1",
+        "label": "项目官方 README",
+        "url": "https://github.com/owner/project",
+        "nature": "primary",
+        "author": "owner",
+        "publishedAt": null
+      }
+    ],
+    "materials": [
+      {
+        "id": "material-1",
+        "sourceId": "source-1",
+        "version": 1,
+        "kind": "webpage_text",
+        "content": "local search",
+        "assetIds": [],
+        "segments": [],
+        "framePositions": [],
+        "capturedAt": "2026-11-10T00:00:00Z",
+        "truncated": false,
+        "coverage": null,
+        "firstHandConfirmation": null
+      }
+    ],
+    "toolAttempts": [],
+    "metadata": {
+      "promptVersion": "research-d9-v2",
+      "toolPolicyVersion": "research-tools-v1",
+      "configVersion": 1,
+      "skills": [
+        {
+          "name": "github-repository-analyzer",
+          "version": "1.1.0"
+        },
+        {
+          "name": "video-content-extraction",
+          "version": "1.0.0"
+        }
+      ],
+      "traceId": null,
+      "parentToolUseId": null,
+      "durationMs": 10
+    },
+    "extraction": {
+      "schemaVersion": "1.0",
+      "status": "completed",
+      "summary": "项目提供本地搜索界面。",
+      "questions": [
+        {
+          "id": "q-1",
+          "question": "这个项目提供什么功能？",
+          "severity": "core",
+          "reason": "项目介绍的核心信息。",
+          "origin": "supervisor",
+          "status": "answered",
+          "claimIds": ["fact-1"],
+          "gapIds": []
+        }
+      ],
+      "claims": [
+        {
+          "id": "fact-1",
+          "kind": "fact",
+          "statement": "项目提供本地搜索界面。",
+          "attribution": null,
+          "evidenceIds": ["evidence-1"],
+          "refutingEvidenceIds": [],
+          "premiseClaimIds": [],
+          "questionIds": ["q-1"],
+          "limitations": []
+        }
+      ],
+      "sections": [
+        {
+          "id": "section-1",
+          "title": "项目功能",
+          "requirementRef": "features",
+          "status": "supported",
+          "claimIds": ["fact-1"],
+          "gapIds": []
+        }
+      ],
+      "evidence": [
+        {
+          "id": "evidence-1",
+          "sourceId": "source-1",
+          "materialId": "material-1",
+          "excerpt": "local search",
+          "directness": "direct",
+          "locator": {
+            "kind": "text",
+            "startOffset": 0,
+            "endOffset": 12
+          }
+        }
+      ],
+      "gaps": [],
+      "conflicts": [],
+      "suggestedAngles": [],
+      "warnings": [],
+      "changes": []
+    },
+    "schemaVersion": "2.0",
+    "status": "completed",
+    "request": {
+      "topic": "owner/project",
+      "objective": "核实选中项目的功能及限制。",
+      "questions": [
+        {
+          "id": "q-1",
+          "question": "这个项目提供什么功能？",
+          "severity": "core",
+          "reason": "项目介绍的核心信息。"
+        }
+      ],
+      "scope": {
+        "inclusions": ["选中项目"],
+        "exclusions": ["其他候选"]
+      },
+      "referenceIds": []
+    },
+    "warnings": []
+  },
+  "contextExtra": {
+    "accountContext": {
+      "accountId": null,
+      "description": null,
+      "defaultAudience": null,
+      "defaultTone": null,
+      "prohibitions": []
+    },
+    "rules": [
+      {
+        "id": "rule-1",
+        "description": "禁止词：全网最低",
+        "deterministic": true
+      }
+    ],
+    "runtimeContext": {
+      "now": "2026-11-10T00:00:00Z",
+      "timezone": "Asia/Shanghai",
+      "configVersion": 1,
+      "maxOutputAttempts": 3,
+      "maxBudgetUsd": 1
+    }
+  },
+  "resultId": "review-1",
+  "resultResult": {
+    "schemaVersion": "1.0",
+    "outcome": "pass",
+    "summary": "六类检查均通过。",
+    "checks": [
+      {
+        "id": "check-1",
+        "label": "项目归属",
+        "status": "pass",
+        "detail": "围绕 owner/project。"
+      },
+      {
+        "id": "check-2",
+        "label": "要求覆盖",
+        "status": "pass",
+        "detail": "覆盖目标。"
+      },
+      {
+        "id": "check-3",
+        "label": "事实与来源",
+        "status": "pass",
+        "detail": "事实有据。"
+      },
+      {
+        "id": "check-4",
+        "label": "夸大表述",
+        "status": "pass",
+        "detail": "无夸大。"
+      },
+      {
+        "id": "check-5",
+        "label": "一致性",
+        "status": "pass",
+        "detail": "标题正文分图一致。"
+      },
+      {
+        "id": "check-6",
+        "label": "平台规则",
+        "status": "pass",
+        "detail": "无违规。"
+      }
+    ],
+    "blockingIssues": [],
+    "suggestions": [],
+    "scores": [
+      {
+        "name": "要求符合度",
+        "value": 90,
+        "basis": "覆盖目标。"
+      },
+      {
+        "name": "事实依据",
+        "value": 95,
+        "basis": "事实有据。"
+      },
+      {
+        "name": "图文一致性",
+        "value": 90,
+        "basis": "一致。"
+      }
+    ],
+    "basisRefs": ["fact-1"]
+  },
+  "resultMeta": {
+    "promptVersion": "review-d10-v1",
+    "configVersion": 1,
+    "skills": [
+      {
+        "name": "douyin-image-text-review",
+        "version": "1.0.0"
+      }
+    ],
+    "traceId": null,
+    "durationMs": 10
+  }
+}

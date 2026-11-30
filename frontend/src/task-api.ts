@@ -46,6 +46,11 @@ function validAttempt(value: unknown): value is ExecutionAttempt {
       'queued',
       'running',
       'awaiting_clarification',
+      'awaiting_selection',
+      'awaiting_materials',
+      'awaiting_analysis',
+      'awaiting_research_retry',
+      'awaiting_content',
       'manual_required',
       'ready',
       'failed',
@@ -120,14 +125,17 @@ export async function request<T>(
   options: {
     body?: unknown;
     successStatus?: number | number[];
-    method?: 'POST' | 'PUT';
+    method?: 'POST' | 'PUT' | 'DELETE';
     key?: string;
     csrf?: string;
     signal?: AbortSignal;
+    timeoutMs?: number;
+    readOnly?: boolean;
   },
   validate: (value: unknown) => value is T,
 ): Promise<ApiSuccess<T>> {
   const writing = options.body !== undefined;
+  const mutating = writing && !options.readOnly;
   const creating = writing && path === '/api/v1/tasks';
   let response: Response;
   try {
@@ -136,8 +144,8 @@ export async function request<T>(
       credentials: 'same-origin',
       cache: 'no-store',
       signal: options.signal
-        ? AbortSignal.any([options.signal, AbortSignal.timeout(10000)])
-        : AbortSignal.timeout(10000),
+        ? AbortSignal.any([options.signal, AbortSignal.timeout(options.timeoutMs ?? 10000)])
+        : AbortSignal.timeout(options.timeoutMs ?? 10000),
       headers: {
         ...(writing ? { 'content-type': 'application/json' } : {}),
         ...(options.key ? { 'idempotency-key': options.key } : {}),
@@ -151,10 +159,10 @@ export async function request<T>(
       'NETWORK_ERROR',
       creating
         ? '暂时无法确认创建结果，请重试确认本次提交。'
-        : writing
+        : mutating
           ? '操作结果尚未确认，请重试确认上次操作。'
           : '任务加载失败，请检查连接后重试。',
-      writing,
+      mutating,
     );
   }
   let body: unknown;
@@ -166,10 +174,10 @@ export async function request<T>(
       'INVALID_RESPONSE',
       creating
         ? '暂时无法确认创建结果，请重试确认本次提交。'
-        : writing
+        : mutating
           ? '操作结果尚未确认，请重试确认上次操作。'
           : '任务服务响应异常，请稍后重试。',
-      writing,
+      mutating,
     );
   }
   if (!response.ok) {
@@ -185,7 +193,7 @@ export async function request<T>(
             : response.status >= 500
               ? creating
                 ? '任务保存暂不可用，请重试确认本次提交。'
-                : writing
+                : mutating
                   ? '执行服务暂不可用，请重试确认上次操作。'
                   : '任务服务暂不可用，请稍后重试。'
               : typeof error?.error?.message === 'string'
@@ -195,7 +203,7 @@ export async function request<T>(
       response.status,
       code,
       message,
-      writing && (response.status >= 500 || code === 'IDEMPOTENCY_KEY_REUSED'),
+      mutating && (response.status >= 500 || code === 'IDEMPOTENCY_KEY_REUSED'),
     );
   }
   if (
@@ -215,10 +223,10 @@ export async function request<T>(
       'INVALID_RESPONSE',
       creating
         ? '暂时无法确认创建结果，请重试确认本次提交。'
-        : writing
+        : mutating
           ? '操作结果尚未确认，请重试确认上次操作。'
           : '任务服务响应异常，请稍后重试。',
-      writing,
+      mutating,
     );
   return body as unknown as ApiSuccess<T>;
 }

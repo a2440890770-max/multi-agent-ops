@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { OperationBodies, ResponseModels, Session, TaskDetail } from '@multi-agent-ops/shared';
 import type { createBusinessDatabase } from './database.js';
 import { AuthError } from './auth.js';
@@ -12,6 +12,7 @@ import { manualRetryReason } from './manual-publication-retry.js';
 import { publicationModel } from './publication-model.js';
 import {
   auditEvents,
+  browserPublicationJobs,
   idempotencyRecords,
   members,
   publicationDispatches,
@@ -149,6 +150,29 @@ export class PublicationRetryService {
           );
         if (body.channel !== 'manual' && !(body.channel === 'simulation' && this.simulationAdapter))
           throw new AuthError(501, 'NOT_IMPLEMENTED', '当前仅支持重新创建人工交接。');
+        const [browserActive] = await tx
+          .select({ id: browserPublicationJobs.id })
+          .from(browserPublicationJobs)
+          .where(
+            and(
+              eq(browserPublicationJobs.accountId, body.accountId),
+              inArray(browserPublicationJobs.state, [
+                'queued',
+                'running',
+                'submitting',
+                'processing',
+                'awaiting_user',
+                'verification_required',
+              ]),
+            ),
+          )
+          .limit(1);
+        if (browserActive)
+          throw new AuthError(
+            423,
+            'PUBLICATION_LOCKED',
+            '该账号有未完成的浏览器发布，请先核实原发送。',
+          );
         const finish = async (replayed: boolean) => {
           const [fresh] = await tx
             .select()

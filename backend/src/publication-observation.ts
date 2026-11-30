@@ -2,34 +2,30 @@ import { createHash } from 'node:crypto';
 import type { OperationBodies, PublishOperation } from '@multi-agent-ops/shared';
 import { AuthError } from './auth.js';
 
-// Supported single-post links. A UID homepage is never publication evidence.
-export function weiboPost(value: string) {
+// Only canonical single-note or video links count as publication evidence.
+export function douyinPost(value: string) {
   let url: URL;
   try {
     url = new URL(value);
   } catch {
-    throw new AuthError(422, 'VALIDATION_ERROR', '请填写有效的微博单条链接。');
+    throw new AuthError(422, 'VALIDATION_ERROR', '请填写有效的抖音单条内容链接。');
   }
   if (url.protocol !== 'https:' || url.username || url.password || url.port)
-    throw new AuthError(422, 'VALIDATION_ERROR', '微博单条链接必须使用 HTTPS。');
-  const desktop = ['weibo.com', 'www.weibo.com'].includes(url.hostname)
-    ? /^\/([1-9][0-9]{0,19})\/([A-Za-z0-9]{1,128})\/?$/.exec(url.pathname)
-    : null;
-  const mobile =
-    url.hostname === 'm.weibo.cn'
-      ? /^\/(?:detail|status)\/([A-Za-z0-9]{1,128})\/?$/.exec(url.pathname)
-      : null;
-  if (!desktop && !mobile)
+    throw new AuthError(422, 'VALIDATION_ERROR', '抖音内容链接必须使用 HTTPS。');
+  if (!['douyin.com', 'www.douyin.com'].includes(url.hostname))
+    throw new AuthError(422, 'VALIDATION_ERROR', '请提供抖音站内单条作品链接。');
+  const post = /^\/(?:note|video)\/([A-Za-z0-9_-]{1,128})\/?$/.exec(url.pathname);
+  if (!post)
     throw new AuthError(
       422,
       'VALIDATION_ERROR',
-      '请提供 weibo.com/<UID>/<微博标识> 或 m.weibo.cn/detail/<微博标识> 的单条链接，不能使用账号主页或外站链接。',
+      '请提供 douyin.com/note/<作品ID> 或 douyin.com/video/<作品ID>，不能使用主页或外站链接。',
     );
+  url.hostname = 'www.douyin.com';
   url.search = '';
   url.hash = '';
   url.pathname = url.pathname.replace(/\/$/, '');
-  if (url.hostname === 'www.weibo.com') url.hostname = 'weibo.com';
-  return { url: url.href, uid: desktop?.[1] ?? null, postId: (desktop?.[2] ?? mobile?.[1])! };
+  return { url: url.href, uid: null, postId: post[1]! };
 }
 export function observation(
   body: OperationBodies['backfillPublication'],
@@ -37,22 +33,22 @@ export function observation(
 ) {
   if (!body.note.trim())
     throw new AuthError(422, 'VALIDATION_ERROR', '请填写核对说明或未发布原因。');
-  const link = body.url ? weiboPost(body.url) : null;
+  const link = body.url ? douyinPost(body.url) : null;
   const observedBody = body.observedBody ?? null;
   const observedHash =
     observedBody === null ? null : createHash('sha256').update(observedBody, 'utf8').digest('hex');
   if (body.observedContentHash && body.observedContentHash !== observedHash)
     throw new AuthError(422, 'VALIDATION_ERROR', '实际正文摘要与服务端计算结果不一致。');
   if (body.platformPostId && body.platformPostId !== link?.postId)
-    throw new AuthError(422, 'VALIDATION_ERROR', '微博标识与单条链接不一致。');
+    throw new AuthError(422, 'VALIDATION_ERROR', '抖音内容链接中的作品ID与提交的作品标识不一致。');
   if (
     body.conclusion === 'published' &&
-    (!link || !body.observedAccountUid || observedBody === null || !observedBody.trim())
+    (!link || !body.observedAccountId || observedBody === null || !observedBody.trim())
   )
     throw new AuthError(
       422,
       'VALIDATION_ERROR',
-      '确认发布需提供微博单条链接、实际账号 UID 和完整实际正文。',
+      '确认发布需提供抖音单条作品链接、实际账号标识和完整实际正文。',
     );
   if (
     body.conclusion === 'not_published' &&
@@ -65,14 +61,10 @@ export function observation(
     );
   const differences: string[] = [];
   if (
-    body.observedAccountUid &&
-    body.observedAccountUid !== operation.snapshot.account.platformAccountId
+    body.observedAccountId &&
+    body.observedAccountId !== operation.snapshot.account.platformAccountId
   )
-    differences.push('实际发布账号 UID 与冻结账号不一致。');
-  if (link?.uid && link.uid !== operation.snapshot.account.platformAccountId)
-    differences.push('单条微博链接中的账号 UID 与冻结账号不一致。');
-  if (link?.uid && body.observedAccountUid && link.uid !== body.observedAccountUid)
-    differences.push('单条链接中的账号 UID 与填写的实际账号不一致。');
+    differences.push('实际抖音账号标识与冻结账号不一致。');
   if (
     observedBody !== null &&
     (observedHash !== operation.contentHash || observedBody !== operation.snapshot.content.body)
@@ -82,7 +74,7 @@ export function observation(
     differences.push('尚未完成人工核对确认。');
   if (
     body.conclusion === 'not_published' &&
-    (link || observedBody !== null || body.observedAccountUid)
+    (link || observedBody !== null || body.observedAccountId)
   )
     differences.push('未发布声明同时包含发布观察资料，需进一步核实。');
   if (operation.status === 'published') {

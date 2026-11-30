@@ -1,6 +1,8 @@
 import { z } from 'zod';
+import { RepositoryAnalysisOptionsSchema, REPOSITORY_TOOLS } from './repository-analysis.js';
+import { RepositoryResumeTargetSchema } from './repository-delivery.js';
+import { RESEARCH_PRODUCTION_MEDIA_TOOLS } from '../research-skills.js';
 import {
-  ResearchGapSchema,
   ResearchMaterialSchema,
   ResearchQuestionSchema,
   ResearchRuntimeContextSchema,
@@ -64,17 +66,6 @@ export const ResearchSiteGrantRequestSchema = z
       ctx.addIssue({ code: 'custom', message: '官网 origin 或路径范围无效。' });
     }
   });
-export const SelectProjectAndAuthorizeResearchSchema = z.strictObject({
-  ...base,
-  attemptId: z.uuid(),
-  hotListSnapshotId: z.uuid(),
-  candidateId: id,
-});
-export const RetryResearchAndAuthorizeSchema = z.strictObject({
-  ...base,
-  previousAttemptId: z.uuid(),
-  reason: z.string().min(1).max(2000).regex(/\S/),
-});
 export const ResearchSubmittedMaterialSchema = z
   .strictObject({
     clientRef: id,
@@ -93,13 +84,60 @@ export const ResearchSubmittedMaterialSchema = z
     if (value.confirmFirstHand && value.text === null)
       ctx.addIssue({ code: 'custom', message: '仅链接不能确认尚未读取的正文。' });
   });
+/** Explicit inputs only: no keyword search or link discovery authorization. */
+export const ProjectSourcePlanSchema = z
+  .strictObject({
+    repositoryAnalysis: RepositoryAnalysisOptionsSchema.optional(),
+    mode: z.enum(['readme_only', 'provided']),
+    materials: z.array(ResearchSubmittedMaterialSchema).max(20),
+    readmeText: z.string().trim().min(1).max(100_000).nullable(),
+    skipSourceIds: uniqueIds(),
+    continueWithAvailable: z.boolean(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.mode === 'readme_only' && value.materials.length)
+      ctx.addIssue({ code: 'custom', message: '仅 README 模式不能同时提交补充资料。' });
+    if (
+      new Set(value.materials.map((m) => m.clientRef)).size !== value.materials.length ||
+      value.materials.reduce((sum, m) => sum + (m.text?.length ?? 0), 0) > 100_000
+    )
+      ctx.addIssue({ code: 'custom', message: '资料重复或文本超过十万字符。' });
+    for (const m of value.materials)
+      if (m.sourceUrl) {
+        const u = new URL(m.sourceUrl);
+        if (
+          u.protocol !== 'https:' ||
+          u.username ||
+          u.password ||
+          u.port ||
+          !['bilibili.com', 'b23.tv', 'xiaohongshu.com', 'xhslink.com'].some(
+            (h) => u.hostname === h || u.hostname.endsWith('.' + h),
+          )
+        )
+          ctx.addIssue({ code: 'custom', message: '首版仅支持 B 站和小红书的 HTTPS 视频链接。' });
+      }
+  });
+export const SelectProjectAndAuthorizeResearchSchema = z.strictObject({
+  ...base,
+  sourcePlan: ProjectSourcePlanSchema.optional(),
+  attemptId: z.uuid(),
+  hotListSnapshotId: z.uuid(),
+  candidateId: id,
+});
+export const RetryResearchAndAuthorizeSchema = z.strictObject({
+  ...base,
+  sourcePlan: ProjectSourcePlanSchema.optional(),
+  previousAttemptId: z.uuid(),
+  repositoryTarget: RepositoryResumeTargetSchema.optional(),
+  reason: z.string().min(1).max(2000).regex(/\S/),
+});
 export const SubmitMaterialsAndAuthorizeResearchSchema = z
   .strictObject({
     ...base,
+    sourcePlan: ProjectSourcePlanSchema.optional(),
     attemptId: z.uuid(),
     baseResultId: id,
     questionIds: uniqueIds(1),
-    gapIds: uniqueIds(),
     materials: z.array(ResearchSubmittedMaterialSchema).max(20),
     confirmExistingMaterials: z
       .array(
@@ -141,28 +179,36 @@ export const ResearchAuthorizationPolicySchema = z
     promptVersion: id,
     toolPolicyVersion: id,
     configVersion: z.int().positive(),
+    repositoryExecutor: z.literal('dsh').optional(),
     skills: z
       .array(ResearchRuntimeContextSchema.shape.skills.element.extend({ contentSha256: hash }))
-      .length(1),
-    limits: ResearchRuntimeContextSchema.shape.limits.extend({ maxVideoCalls: z.literal(0) }),
+      .min(1)
+      .max(2),
+    limits: ResearchRuntimeContextSchema.shape.limits,
   })
   .superRefine((policy, ctx) => {
-    const skill = policy.skills[0];
-    const sections = [
-      'gpr-overview',
-      'gpr-capabilities',
-      'gpr-use-cases',
-      'gpr-differentiation',
-      'gpr-prerequisites',
-      'gpr-limitations',
-    ];
+    const analyzer = policy.skills.find((skill) => skill.name === 'github-repository-analyzer');
+    const video = policy.skills.find((skill) => skill.name === 'video-content-extraction');
     if (
-      skill?.name !== 'github-project-research' ||
-      skill.version !== '1.0.0' ||
-      skill.requiredSections.length !== sections.length ||
-      sections.some((id, index) => skill.requiredSections[index]?.id !== id)
+      (!policy.repositoryExecutor && !analyzer) ||
+      (analyzer &&
+        (!['1.1.0', '1.2.0'].includes(analyzer.version) ||
+          analyzer.requiredSections.length !== 0)) ||
+      new Set(policy.skills.map((skill) => skill.name)).size !== policy.skills.length ||
+      policy.skills.some(
+        (skill) => !['github-repository-analyzer', 'video-content-extraction'].includes(skill.name),
+      )
     )
-      ctx.addIssue({ code: 'custom', message: '必须冻结正式项目研究 Skill 的版本和六章。' });
+      ctx.addIssue({
+        code: 'custom',
+        message: '必须声明 DSH 仓库执行器或有效的历史仓库分析 Skill。',
+      });
+    if (
+      video?.name !== 'video-content-extraction' ||
+      video.version !== '1.0.0' ||
+      video.requiredSections.length !== 0
+    )
+      ctx.addIssue({ code: 'custom', message: '必须冻结有效的视频提取 Skill。' });
   });
 const materialRef = z.strictObject({
   materialId: id,
@@ -176,6 +222,24 @@ const sourceRef = z.strictObject({
 });
 export const ResearchAuthorizationScopeSchema = z
   .strictObject({
+    repositoryTarget: RepositoryResumeTargetSchema.optional(),
+    sourcePlan: z
+      .strictObject({
+        repositoryAnalysis: RepositoryAnalysisOptionsSchema.optional(),
+        mode: z.enum(['readme_only', 'provided']),
+        records: z
+          .array(
+            z.strictObject({
+              source: ResearchSourceSchema,
+              material: ResearchMaterialSchema.nullable(),
+            }),
+          )
+          .max(21),
+        readmeSourceId: id.nullable(),
+        skipSourceIds: uniqueIds(),
+        continueWithAvailable: z.boolean(),
+      })
+      .optional(),
     schemaVersion: z.literal('1.0'),
     taskId: z.uuid(),
     attemptId: z.uuid(),
@@ -201,7 +265,6 @@ export const ResearchAuthorizationScopeSchema = z
     supplementScope: z
       .strictObject({
         questions: z.array(ResearchQuestionSchema).min(1),
-        gaps: z.array(ResearchGapSchema),
       })
       .nullable(),
     submissionId: z.uuid().nullable(),
@@ -209,19 +272,47 @@ export const ResearchAuthorizationScopeSchema = z
     materialRefs: z.array(materialRef),
     sources: z.strictObject({
       repositoryUrl: z.string(),
-      requiredSearchSites: z.tuple([
-        z.literal('bilibili'),
-        z.literal('xiaohongshu'),
-        z.literal('douyin'),
+      requiredSearchSites: z.union([
+        z.tuple([]),
+        z.tuple([z.literal('bilibili'), z.literal('xiaohongshu'), z.literal('douyin')]),
       ]),
       officialSites: z.array(ResearchSiteGrantRequestSchema),
     }),
-    tools: z.tuple([z.literal('WebSearch'), z.literal('WebFetch')]),
+    tools: z.union([
+      z.tuple([
+        z.literal(REPOSITORY_TOOLS[0]),
+        z.literal(REPOSITORY_TOOLS[1]),
+        z.literal(REPOSITORY_TOOLS[2]),
+      ]),
+      z.tuple([
+        z.literal(REPOSITORY_TOOLS[0]),
+        z.literal(REPOSITORY_TOOLS[1]),
+        z.literal(REPOSITORY_TOOLS[2]),
+        z.literal(RESEARCH_PRODUCTION_MEDIA_TOOLS[0]),
+        z.literal(RESEARCH_PRODUCTION_MEDIA_TOOLS[1]),
+        z.literal(RESEARCH_PRODUCTION_MEDIA_TOOLS[2]),
+      ]),
+      z.tuple([z.literal('WebFetch')]),
+      z.tuple([
+        z.literal('WebFetch'),
+        z.literal(RESEARCH_PRODUCTION_MEDIA_TOOLS[0]),
+        z.literal(RESEARCH_PRODUCTION_MEDIA_TOOLS[1]),
+        z.literal(RESEARCH_PRODUCTION_MEDIA_TOOLS[2]),
+      ]),
+      z.tuple([z.literal('WebSearch'), z.literal('WebFetch')]),
+      z.tuple([
+        z.literal('WebSearch'),
+        z.literal('WebFetch'),
+        z.literal(RESEARCH_PRODUCTION_MEDIA_TOOLS[0]),
+        z.literal(RESEARCH_PRODUCTION_MEDIA_TOOLS[1]),
+        z.literal(RESEARCH_PRODUCTION_MEDIA_TOOLS[2]),
+      ] as const),
+    ]),
     budget: z.strictObject({
       taskId: z.uuid(),
-      maxCostMicrosCny: z.int().positive(),
+      maxCostMicrosCny: z.int().positive().nullable(),
       maxCalls: z.int().positive(),
-      maxTokens: z.int().positive(),
+      maxTokens: z.int().positive().nullable(),
       webRequestMicrosCny: z.int().nonnegative().optional(),
       pricing: z.strictObject({
         version: id,
@@ -247,15 +338,30 @@ export const ResearchAuthorizationScopeSchema = z
       ctx.addIssue({ code: 'custom', message: '授权模式、归属或来源范围不一致。' });
     if (new Set(scope.materialRefs.map((m) => m.materialId)).size !== scope.materialRefs.length)
       ctx.addIssue({ code: 'custom', message: '授权材料引用不能重复。' });
+    if (
+      scope.sourcePlan &&
+      (scope.tools.includes('WebSearch' as never) || scope.sources.officialSites.length)
+    )
+      ctx.addIssue({ code: 'custom', message: '显式资料模式不授权搜索或自主访问官网。' });
+    if (
+      scope.sourcePlan
+        ? scope.sources.requiredSearchSites.length !== 0
+        : scope.sources.requiredSearchSites.length !== 3
+    )
+      ctx.addIssue({ code: 'custom', message: '来源计划与搜索权限不一致。' });
+    if (scope.sourcePlan?.repositoryAnalysis) {
+      const expected = [
+        ...REPOSITORY_TOOLS,
+        ...(scope.sourcePlan.mode === 'provided' ? RESEARCH_PRODUCTION_MEDIA_TOOLS : []),
+      ];
+      if (JSON.stringify(scope.tools) !== JSON.stringify(expected))
+        ctx.addIssue({ code: 'custom', message: '仓库分析授权与受控仓库工具不一致。' });
+    } else if (scope.tools.some((tool) => (REPOSITORY_TOOLS as readonly string[]).includes(tool)))
+      ctx.addIssue({ code: 'custom', message: '未授权仓库分析工具。' });
     if (scope.supplementScope) {
       const questions = scope.supplementScope.questions.map((q) => q.id);
-      const gaps = scope.supplementScope.gaps.map((g) => g.id);
-      if (
-        new Set(questions).size !== questions.length ||
-        new Set(gaps).size !== gaps.length ||
-        scope.supplementScope.gaps.some((g) => g.questionIds.some((id) => !questions.includes(id)))
-      )
-        ctx.addIssue({ code: 'custom', message: '授权补查问题及缺口范围不一致。' });
+      if (new Set(questions).size !== questions.length)
+        ctx.addIssue({ code: 'custom', message: '授权补查问题不能重复。' });
     }
   });
 
@@ -269,3 +375,11 @@ export const ResearchSubmissionRecordSchema = z.strictObject({
 export type ResearchAuthorizationPolicy = z.infer<typeof ResearchAuthorizationPolicySchema>;
 export type ResearchAuthorizationScope = z.infer<typeof ResearchAuthorizationScopeSchema>;
 export type ResearchSubmissionRecord = z.infer<typeof ResearchSubmissionRecordSchema>;
+
+/** 用户接受当前资料包中的核心缺口，直接进入正文交接（不再补查）；宿主自动接受见 gapsForAutomaticContentHandoff。 */
+export const AcceptResearchGapsSchema = z.strictObject({
+  expectedRevision: revision,
+  attemptId: z.uuid(),
+  resultId: id,
+  gapIds: uniqueIds(1),
+});

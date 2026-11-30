@@ -4,6 +4,7 @@ import type {
   SDKMessage,
   SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk';
+import type { ObservabilityHandle } from '../../observability/provider.js';
 import type {
   ResearchAcceptedResult,
   ResearchContext,
@@ -31,6 +32,7 @@ export interface ResearchIntegration {
   validateRuntimeContext?(context: ResearchContext['runtimeContext']): void;
   /** Only this explicitly registered in-process media server can be attached. */
   mediaTools?: ResearchMediaRegistration;
+  mediaHooks?: import('../research/media.js').ResearchMediaHooks;
   webTools?: ResearchWebController;
   /** Must atomically consume authorization, including across separate runs/retries. */
   claimAuthorization(request: {
@@ -48,7 +50,7 @@ export interface ResearchIntegration {
     sdkSessionId: string;
     signal: AbortSignal;
   }): Promise<void>;
-  validateReport?(request: {
+  validateOutput?(request: {
     researchContext: ResearchContext;
     output: unknown;
     signal: AbortSignal;
@@ -76,7 +78,7 @@ export interface ResearchIntegration {
 export interface SupervisorLimits {
   timeoutMs: number;
   maxTurns: number;
-  maxBudgetUsd: number;
+  maxBudgetUsd: number | null;
   maxOutputTokens: number;
   maxOutputAttempts: number;
 }
@@ -107,8 +109,8 @@ export type SupervisorQuery = (request: {
 
 export interface SupervisorRunOptions {
   limits: SupervisorLimits;
-  /** Stop after observed model usage reaches this session reservation. */
-  maxTotalTokens?: number;
+  /** Legacy caller value is accepted for compatibility and never enforced. */
+  maxTotalTokens?: number | null;
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
   research?: ResearchIntegration;
@@ -116,6 +118,8 @@ export interface SupervisorRunOptions {
   acceptedResearchResults?: SupervisorResearchView[];
   onEvent?: (event: SupervisorEvent) => void;
   query?: SupervisorQuery;
+  /** 进程级观测运行态；为空（默认）时不创建 Trace、不发任何网络请求。 */
+  observability?: ObservabilityHandle | null;
 }
 
 export interface SupervisorRunResult {
@@ -138,6 +142,8 @@ export interface SupervisorRunResult {
     sdkEstimatedCostUsd: number | null;
     modelUsage: { model: string; inputTokens: number; outputTokens: number }[];
     sdkTrace?: SupervisorSdkTrace;
+    /** 本次运行的 Langfuse Trace；未开启观测时缺省。 */
+    trace?: { id: string; url: string | null };
   };
 }
 

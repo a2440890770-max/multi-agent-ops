@@ -2361,7 +2361,7 @@ test('排队和澄清等待不计时；澄清恢复同次尝试继续累计，�
   assert.equal(h.calls.length, 3);
 });
 
-for (const metric of ['calls', 'tokens', 'cost']) {
+for (const metric of ['calls']) {
   test(`任务级${metric}预算在人工重试和配置变更后仍累计，超限前不发送调用`, async () => {
     const overrides =
       metric === 'calls'
@@ -2447,7 +2447,7 @@ test('成功调用按已知用量释放多余预占，部分未知字段保留�
 });
 
 for (const usage of [{ tokens: -1 }, { tokens: 11, estimatedCostMicrosCny: 101 }]) {
-  test(`适配器无效或超上界用量必须失败并保留消耗 ${JSON.stringify(usage)}`, async () => {
+  test(`非法用量拒绝，超过旧预占上界的有效用量正常结算 ${JSON.stringify(usage)}`, async () => {
     const { identity, id } = await controlledTask();
     const worker = new MockTaskExecutor(database.db, {
       now: () => new Date(now),
@@ -2457,15 +2457,16 @@ for (const usage of [{ tokens: -1 }, { tokens: 11, estimatedCostMicrosCny: 101 }
     await controlTick(worker);
     await controlTick(worker);
     const d = (await detail(identity, id)).json().data;
-    assert.equal(d.execution, 'failed');
+    assert.equal(d.execution, usage.tokens < 0 ? 'failed' : 'running');
     const h = (await history(identity, id)).json().data;
     assert.equal(h.calls.length, 1);
+    assert.equal(h.calls[0].status, usage.tokens < 0 ? 'failed' : 'succeeded');
     assert.ok(h.budget.chargedTokens >= 10);
     assert.ok(h.budget.chargedCostMicrosCny >= 100);
   });
 }
 
-test('未配置模型用量上界或计价版本时拒绝调用，发布不属于允许的技术调用类别', async () => {
+test('未配置计价版本时拒绝调用，发布不属于允许的技术调用类别', async () => {
   const { identity, id } = await controlledTask();
   let calls = 0;
   const worker = new MockTaskExecutor(database.db, {
@@ -2555,7 +2556,7 @@ test('技术重试同样受任务调用次数上限约束，不会调出第三�
   assert.equal(h.attempts[0].error.code, 'EXECUTION_BUDGET_CALLS_EXCEEDED');
 });
 
-test('取消在途调用后预占额度跨人工重试保留，原调用迟到不能退款', async () => {
+test('取消后保留历史用量，超过旧 Token 和费用预算仍可重试且迟到结果无效', async () => {
   const { identity, id } = await controlledTask({ maxTokens: 10 });
   const entered = deferred(),
     finish = deferred();
@@ -2593,15 +2594,15 @@ test('取消在途调用后预占额度跨人工重试保留，原调用迟到�
     const other = new MockTaskExecutor(database.db, {
       now: () => new Date(now),
       reservation,
-      runStep: async () => assert.fail('budget must prevent dispatch'),
+      runStep: async () => ({ usage: { tokens: 151539, estimatedCostMicrosCny: 2000000 } }),
     });
     await controlTick(other);
     await controlTick(other);
     const h = (await history(identity, id)).json().data;
-    assert.equal(h.calls.length, 1);
+    assert.equal(h.calls.length, 2);
     assert.equal(h.calls[0].status, 'interrupted');
-    assert.equal(h.budget.chargedTokens, 6);
-    assert.equal(h.attempts[0].error.code, 'EXECUTION_BUDGET_TOKENS_EXCEEDED');
+    assert.equal(h.budget.chargedTokens, 151545);
+    assert.equal(h.attempts[0].error, null);
     finish.resolve();
     assert.equal(await pending, false);
     assert.deepEqual((await history(identity, id)).json().data, h);
@@ -2663,10 +2664,10 @@ test('发布类别不能进入技术重试调用器', async () => {
   );
 });
 
-test('配置单价计算的模型预占与结算进入任务账本，预算不足时阻止下一次请求', async () => {
+test('单价与已知用量继续记账，超过历史 Token 和费用限额仍继续执行', async () => {
   const { pricedModelReservation, pricedModelUsage } =
     await import('../backend/src/execution-pricing.ts');
-  const { identity, id } = await controlledTask({ maxTokens: 1000, maxCostMicrosCny: 2000 });
+  const { identity, id } = await controlledTask({ maxTokens: 100, maxCostMicrosCny: 2000 });
   const pricing = {
     version: 'synthetic-cny-v1',
     inputMicrosCnyPerMillion: 2000000,
@@ -2692,10 +2693,14 @@ test('配置单价计算的模型预占与结算进入任务账本，预算不�
   assert.equal(h.calls[0].kind, 'model');
   assert.match(h.calls[0].pricingRef, /input=2000000;output=8000000/);
   assert.equal(h.calls[0].reservedCostMicrosCny, 1200);
-  await controlTick(worker);
-  await controlTick(worker);
+  for (let i = 0; i < 12; i++) {
+    if ((await detail(identity, id)).json().data.execution === 'ready') break;
+    await controlTick(worker);
+  }
   h = (await history(identity, id)).json().data;
-  assert.equal(h.budget.chargedCostMicrosCny, 1200);
-  assert.equal(calls, 2);
-  assert.equal(h.attempts[0].error.code, 'EXECUTION_BUDGET_COST_EXCEEDED');
+  assert.equal(calls, 4);
+  assert.equal(h.budget.chargedTokens, 600);
+  assert.equal(h.budget.chargedCostMicrosCny, 2400);
+  assert.equal(h.attempts[0].status, 'ready');
+  assert.equal(h.attempts[0].error, null);
 });

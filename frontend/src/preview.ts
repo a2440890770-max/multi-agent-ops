@@ -89,7 +89,7 @@ export function makePreviewTask(scene: Scenario = 'ready', id = 'task-demo'): Ta
         } as Record<string, string>
       )[id] ?? '秋日灵感计划 · 品牌日常文案',
     originalRequest:
-      '面向年轻用户，写一条关于探索与日常灵感的微博。语气自然、有温度，不承诺未经证实的效果。',
+      '面向年轻用户，写一条关于探索与日常灵感的抖音。语气自然、有温度，不承诺未经证实的效果。',
     referenceInputs: [],
     clarifications: [],
     lifecycle: published ? 'published' : 'open',
@@ -224,8 +224,8 @@ export function makePreviewTask(scene: Scenario = 'ready', id = 'task-demo'): Ta
               content: content!,
               account: {
                 id: 'account-demo',
-                displayName: '品牌官方微博',
-                platform: 'weibo',
+                displayName: '品牌官方抖音',
+                platform: 'douyin',
                 authorizationStatus: 'valid',
                 officialPublishAvailable: false,
                 platformAccountId: '1234567890',
@@ -288,8 +288,8 @@ export function makePreviewTask(scene: Scenario = 'ready', id = 'task-demo'): Ta
     actions,
     account: {
       id: 'account-demo',
-      displayName: '品牌官方微博',
-      platform: 'weibo',
+      displayName: '品牌官方抖音',
+      platform: 'douyin',
       authorizationStatus: 'valid',
       officialPublishAvailable: false,
       platformAccountId: null,

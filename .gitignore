@@ -15,3 +15,5 @@ artifacts/media/
 artifacts/database/
 artifacts/research/
 artifacts/verification/
+artifacts/diagnostics/graphify-ab-*/checkout/
+artifacts/diagnostics/graphify-ab-*/**/graphify-cache/

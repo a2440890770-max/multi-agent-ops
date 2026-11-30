@@ -68,8 +68,15 @@ export function TaskExecutionProgress({ detail }: { detail: TaskDetail }) {
           需人工处理：请在“澄清问答”区补充答复；等待澄清不计入累计执行耗时。
         </Notice>
       )}
+      {detail.execution === 'awaiting_selection' && (
+        <Notice>
+          热榜已保存，当前等待选题。选题和深入研究将在后续开放；等待不计入累计执行耗时。
+        </Notice>
+      )}
       {attempt && <AttemptTimes attempt={attempt} now={now} />}
-      {attempt && <p className="muted">累计执行耗时包含调用和技术重试等待，排除排队与等待澄清。</p>}
+      {attempt && (
+        <p className="muted">累计执行耗时包含调用和技术重试等待，排除排队及等待人工操作。</p>
+      )}
       {attempt?.error ? (
         <ExecutionFailure failure={attempt.error} />
       ) : detail.errorMessage ? (

@@ -38,12 +38,14 @@
 
 ## 状态
 
-| Supervisor 决定       | task/attempt 状态        | 行为                                                 |
-| --------------------- | ------------------------ | ---------------------------------------------------- |
-| `awaiting_selection`  | `awaiting_selection`     | 等待选题，保留 attempt。                             |
-| `needs_clarification` | `awaiting_clarification` | 保留现有状态，真实 Agent 后续重新判断答复语义。      |
-| `needs_materials`     | `awaiting_materials`     | 等待用户资料或明确授权的补查，保留 attempt。         |
-| `ready_for_content`   | `awaiting_content`       | 待创作，保留同一 attempt；不代表审核通过或允许发布。 |
+| Supervisor 决定       | task/attempt 状态         | 行为                                                                         |
+| --------------------- | ------------------------- | ---------------------------------------------------------------------------- |
+| `awaiting_selection`  | `awaiting_selection`      | 等待选题，保留 attempt。                                                     |
+| `needs_clarification` | `awaiting_clarification`  | 保留现有状态，真实 Agent 后续重新判断答复语义。                              |
+| `needs_materials`     | `awaiting_materials`      | 资料包没有可用于正文的 claim 时等待用户资料或明确授权的补查，保留 attempt。  |
+| `retry_research`      | `awaiting_research_retry` | 源码仍在仓库、核心缺口可继续取证且额度未耗尽；用户可直接重试研究，保留历史。 |
+| `analysis_failed`     | `awaiting_analysis`       | 资料已齐但分析失败，重试分析复用已完成片段。                                 |
+| `ready_for_content`   | `awaiting_content`        | 待创作，保留同一 attempt；不代表审核通过或允许发布。                         |
 
 新等待状态属于“尚未结束”，纳入 task 活跃 attempt 唯一索引和操作锁；不进入 queued/running 调度索引。真实 Agent 等待时要求无租约、`active_since=null`、`next_run_at=null`、`finished_at=null`；累计时间保留。旧 mock 状态和模拟产出流程继续兼容。
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -16,6 +16,7 @@ import {
 } from './migrations.mjs';
 
 const root = new URL('../', import.meta.url);
+const latestMigrationCount = readMigrationFiles({ migrationsFolder }).length;
 const envPath = new URL('.env', root);
 const env = existsSync(envPath) ? parseEnv(readFileSync(envPath, 'utf8')) : {};
 const adminUrl = process.env.MIGRATION_TEST_ADMIN_URL
@@ -32,6 +33,7 @@ if (!process.env.MIGRATION_TEST_ADMIN_URL) {
 const admin = new pg.Client({ connectionString: adminUrl.href, connectionTimeoutMillis: 5000 });
 let initialFolder;
 let d4MetadataFolder;
+let d16Folder;
 before(async () => {
   await admin.connect();
   initialFolder = await mkdtemp(join(tmpdir(), 'ops-initial-migration-'));
@@ -46,11 +48,18 @@ before(async () => {
   const d4Journal = JSON.parse(await readFile(d4Path, 'utf8'));
   d4Journal.entries = d4Journal.entries.slice(0, 2);
   await writeFile(d4Path, JSON.stringify(d4Journal));
+  d16Folder = await mkdtemp(join(tmpdir(), 'ops-d16-metadata-'));
+  await cp(migrationsFolder, d16Folder, { recursive: true });
+  const d16Path = join(d16Folder, 'meta/_journal.json');
+  const d16Journal = JSON.parse(await readFile(d16Path, 'utf8'));
+  d16Journal.entries = d16Journal.entries.slice(0, 17);
+  await writeFile(d16Path, JSON.stringify(d16Journal));
 });
 after(async () => {
   await admin.end();
   if (initialFolder) await rm(initialFolder, { recursive: true, force: true });
   if (d4MetadataFolder) await rm(d4MetadataFolder, { recursive: true, force: true });
+  if (d16Folder) await rm(d16Folder, { recursive: true, force: true });
 });
 
 function runAllMigrations(client, action, folder = d4MetadataFolder) {
@@ -495,7 +504,10 @@ test('创建草稿迁移保留旧任务，新增任务无执行状态，账号�
   await runAllMigrations(c, 'migrate');
   const { account } = await seed(c);
   const before = (await c.query('SELECT * FROM tasks')).rows;
-  assert.deepEqual(await runLatestMigrations(c, 'migrate'), { applied: 12, pending: 0 });
+  assert.deepEqual(await runLatestMigrations(c, 'migrate'), {
+    applied: latestMigrationCount - 2,
+    pending: 0,
+  });
   assert.deepEqual(
     (await c.query('SELECT * FROM tasks')).rows,
     before.map((row) => ({
@@ -584,10 +596,13 @@ test('已知人工版本分支与当前任务迁移兼容，保留原历史、�
   ).rows;
   assert.deepEqual(await runLatestMigrations(c, 'status'), {
     applied: 1,
-    pending: 13,
+    pending: latestMigrationCount - 1,
     retainedCompatible: 1,
   });
-  assert.deepEqual(await runLatestMigrations(c, 'migrate'), { applied: 13, pending: 0 });
+  assert.deepEqual(await runLatestMigrations(c, 'migrate'), {
+    applied: latestMigrationCount - 1,
+    pending: 0,
+  });
   for (const entry of originalHistory)
     assert.equal(
       (
@@ -730,7 +745,10 @@ test('D9租约增量迁移保留旧运行尝试、错误及配置，不自动执
     )
   ).rows[0];
   await c.query('UPDATE tasks SET current_attempt_id=$2 WHERE id=$1', [task.id, attempt.id]);
-  assert.deepEqual(await runLatestMigrations(c, 'migrate'), { applied: 2, pending: 0 });
+  assert.deepEqual(await runLatestMigrations(c, 'migrate'), {
+    applied: latestMigrationCount - 12,
+    pending: 0,
+  });
   const upgraded = (await c.query('SELECT * FROM execution_attempts WHERE id=$1', [attempt.id]))
     .rows[0];
   for (const [key, value] of Object.entries(attempt)) assert.deepEqual(upgraded[key], value, key);
@@ -759,4 +777,174 @@ test('D9租约增量迁移保留旧运行尝试、错误及配置，不自动执
   );
   assert.deepEqual(await runLatestMigrations(c, 'migrate'), { applied: 0, pending: 0 });
   assert.deepEqual(await dataFingerprint(c), before);
+});
+
+test('D12 upgrades governance tables and retires old Weibo accounts without relabeling', async (t) => {
+  const c = await database(t);
+  await runLatestMigrations(c, 'migrate', d16Folder);
+  const { team } = await seed(c);
+  assert.equal(
+    (await c.query('SELECT platform FROM accounts WHERE team_id=$1', [team])).rows[0].platform,
+    'weibo',
+  );
+  assert.deepEqual(await runLatestMigrations(c, 'migrate'), {
+    applied: latestMigrationCount - 17,
+    pending: 0,
+  });
+  const oldAccount = await c.query(
+    'SELECT platform,manual_publish_enabled FROM accounts WHERE team_id=$1',
+    [team],
+  );
+  assert.deepEqual(oldAccount.rows[0], { platform: 'legacy_weibo', manual_publish_enabled: false });
+  const newTeam = (await c.query("INSERT INTO teams(name) VALUES ('new douyin team') RETURNING id"))
+    .rows[0].id;
+  const inserted = await c.query(
+    "INSERT INTO accounts(team_id,display_name) VALUES ($1,'new douyin') RETURNING platform",
+    [newTeam],
+  );
+  assert.equal(inserted.rows[0].platform, 'douyin');
+  const tables = await c.query(
+    `SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_name LIKE 'memory_%'`,
+  );
+  assert.deepEqual(
+    new Set(tables.rows.map((row) => row.table_name)),
+    new Set([
+      'memory_records',
+      'memory_versions',
+      'memory_sync_jobs',
+      'memory_index_entries',
+      'memory_context_refs',
+      'memory_preference_extractions',
+      'memory_reexecution_requests',
+    ]),
+  );
+  const status = await runLatestMigrations(c, 'status');
+  assert.equal(status.applied, latestMigrationCount);
+  assert.equal(status.pending, 0);
+});
+
+test('D12 固定正文迁移将旧待确认状态转为禁用，保留来源正文并拒绝旧状态', async (t) => {
+  const client = await database(t);
+  const folder = await mkdtemp(join(tmpdir(), 'memory-before-immutable-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  await cp(migrationsFolder, folder, { recursive: true });
+  const journalPath = join(folder, 'meta/_journal.json');
+  const journal = JSON.parse(await readFile(journalPath, 'utf8'));
+  journal.entries = journal.entries.filter((entry) => entry.idx < 22);
+  await writeFile(journalPath, JSON.stringify(journal));
+  await runLatestMigrations(client, 'migrate', folder);
+  const { team, account } = await seed(client);
+  const scope = {
+    accountId: account,
+    platform: 'douyin',
+    roles: ['content'],
+    purposes: ['reflection'],
+    taskId: null,
+  };
+  const id = (
+    await client.query(
+      "INSERT INTO memory_records(team_id,account_id,platform,type,status,body,body_hash,applicability,scope) VALUES ($1,$2,'douyin','candidate','pending_reconfirmation','legacy body',$3,$4,'account') RETURNING id",
+      [team, account, 'a'.repeat(64), scope],
+    )
+  ).rows[0].id;
+  assert.deepEqual(await runLatestMigrations(client, 'migrate'), {
+    applied: latestMigrationCount - 22,
+    pending: 0,
+  });
+  assert.deepEqual(
+    (await client.query('SELECT status,body FROM memory_records WHERE id=$1', [id])).rows[0],
+    { status: 'disabled', body: 'legacy body' },
+  );
+  await assert.rejects(
+    client.query("UPDATE memory_records SET status='pending_reconfirmation' WHERE id=$1", [id]),
+    (error) => error.code === '23514',
+  );
+});
+
+test('任务图片迁移保留旧版本选择，支持无内容原图并约束任务归属和排序版本', async (t) => {
+  const c = await database(t);
+  const oldFolder = await mkdtemp(join(tmpdir(), 'ops-before-task-images-'));
+  t.after(() => rm(oldFolder, { recursive: true, force: true }));
+  await cp(migrationsFolder, oldFolder, { recursive: true });
+  const journalPath = join(oldFolder, 'meta/_journal.json');
+  const journal = JSON.parse(await readFile(journalPath, 'utf8'));
+  journal.entries = journal.entries.slice(0, 28);
+  await writeFile(journalPath, JSON.stringify(journal));
+  await runLatestMigrations(c, 'migrate', oldFolder);
+  const { team, member, account } = await seed(c);
+  const task = (
+    await c.query(
+      "insert into tasks(team_id,created_by,account_id,title,original_request) values($1,$2,$3,'task images','request') returning id",
+      [team, member, account],
+    )
+  ).rows[0].id;
+  const content = (
+    await c.query(
+      "insert into task_contents(task_id,version_no,body,content_hash,source_kind,created_by) values($1,1,'body',encode(sha256(convert_to('body','UTF8')),'hex'),'manual',$2) returning id",
+      [task, member],
+    )
+  ).rows[0].id;
+  await c.query('update tasks set current_content_version_id=$1 where id=$2', [content, task]);
+  const image = randomUUID();
+  const metadata = {
+    id: image,
+    name: 'old.png',
+    sha256: 'a'.repeat(64),
+    mimeType: 'image/png',
+    bytes: 100,
+    width: 64,
+    height: 80,
+  };
+  await c.query(
+    'insert into publication_assets(id,team_id,task_id,content_version_id,storage_key,metadata,created_by) values($1,$2,$3,$4,$5,$6,$7)',
+    [image, team, task, content, `${image}.png`, metadata, member],
+  );
+  await c.query(
+    'insert into publication_asset_sets(content_version_id,task_id,revision,asset_ids) values($1,$2,1,$3)',
+    [content, task, JSON.stringify([image])],
+  );
+  const oldAssets = (await c.query('select * from publication_assets')).rows;
+  const oldSets = (await c.query('select * from publication_asset_sets')).rows;
+  assert.deepEqual(await runLatestMigrations(c, 'migrate'), {
+    applied: latestMigrationCount - 28,
+    pending: 0,
+  });
+  assert.deepEqual((await c.query('select * from publication_assets')).rows, oldAssets);
+  assert.deepEqual((await c.query('select * from publication_asset_sets')).rows, oldSets);
+  assert.deepEqual(
+    (await c.query('select asset_ids from publication_task_asset_sets where task_id=$1', [task]))
+      .rows[0].asset_ids,
+    [image],
+  );
+  const blank = (
+    await c.query(
+      "insert into tasks(team_id,created_by,account_id,title,original_request) values($1,$2,$3,'no content','request') returning id",
+      [team, member, account],
+    )
+  ).rows[0].id;
+  const before = randomUUID();
+  const material = { ...metadata, id: before };
+  await c.query(
+    'insert into publication_assets(id,team_id,task_id,content_version_id,storage_key,metadata,created_by) values($1,$2,$3,null,$4,$5,$6)',
+    [before, team, blank, `${before}.png`, material, member],
+  );
+  await c.query(
+    'insert into publication_task_asset_sets(task_id,revision,asset_ids) values($1,1,$2)',
+    [blank, JSON.stringify([before])],
+  );
+  await assert.rejects(
+    c.query('update publication_task_asset_sets set revision=2,asset_ids=$1 where task_id=$2', [
+      JSON.stringify([image]),
+      blank,
+    ]),
+    { code: '23514' },
+  );
+  await assert.rejects(
+    c.query('update publication_task_asset_sets set revision=3 where task_id=$1', [blank]),
+    { code: '23514' },
+  );
+  await assert.rejects(
+    c.query('delete from publication_task_asset_sets where task_id=$1', [blank]),
+    { code: '23514' },
+  );
 });

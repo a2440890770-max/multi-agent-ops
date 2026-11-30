@@ -7,16 +7,27 @@ import {
   ResearchAuthorizationScopeSchema,
   ResearchSubmissionRecordSchema,
   RetryResearchAndAuthorizeSchema,
+  AcceptResearchGapsSchema,
   SelectProjectAndAuthorizeResearchSchema,
   SubmitMaterialsAndAuthorizeResearchSchema,
   normalizeResearchSiteGrant,
+  validateResearchExtractionResult,
+  gapsForAutomaticContentHandoff,
+  RESEARCH_GAP_GENERATION_INSTRUCTION,
+  RESEARCH_PRODUCTION_MEDIA_TOOLS,
+  researchSourcePromptVersion,
+  REPOSITORY_TOOLS,
+  RepositoryResumeCheckpointSchema,
+  repositoryWindowCovered,
   type OperationBodies,
   type ResearchAuthorizationPolicy,
   type ResearchAuthorizationScope,
   type ResearchCommandResult,
+  type ResearchExtractionResult,
   type ResearchSubmissionRecord,
   type SelectedProject,
   type Session,
+  type SupervisorContext,
   type TaskDetail,
 } from '@multi-agent-ops/shared';
 import { AgentConfigurationSchema, type AgentConfiguration } from './agent-execution-config.js';
@@ -97,6 +108,21 @@ function invalid(message: string, field?: string): never {
   });
 }
 
+export function buildAutomaticGapAcceptance(
+  report: ResearchExtractionResult,
+  context: SupervisorContext,
+) {
+  const gaps = gapsForAutomaticContentHandoff(report, context);
+  if (!gaps.length) return undefined;
+  return {
+    trigger: 'gaps_auto_accepted' as const,
+    resultId: report.id,
+    acceptedGapIds: gaps.map((gap) => gap.id),
+    unverified_gaps: gaps,
+    unverified_gaps_instruction: RESEARCH_GAP_GENERATION_INSTRUCTION,
+  };
+}
+
 /** No production composition root supplies researchPolicy until the execution chain is ready.
  * Tests inject it with an offline worker; there is deliberately no HTTP/environment bypass. */
 export class ResearchCommandService {
@@ -108,6 +134,7 @@ export class ResearchCommandService {
       agentConfiguration?: AgentConfiguration;
       researchPolicy?: ResearchAuthorizationPolicy;
       executionLimits?: ExecutionLimits;
+      repositoryTemporalRecovery?: boolean;
     } = {},
   ) {}
 
@@ -141,7 +168,6 @@ export class ResearchCommandService {
           ...input.body,
           attemptId: input.body.attemptId.toLowerCase(),
           questionIds: [...input.body.questionIds].sort(),
-          gapIds: [...input.body.gapIds].sort(),
           officialSiteGrants: input.body.officialSiteGrants
             .map(normalizeResearchSiteGrant)
             .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
@@ -310,12 +336,8 @@ export class ResearchCommandService {
           .where(eq(executionBudgets.taskId, taskId))
           .for('update');
         if (!budget) invalid('任务缺少已冻结预算，不能建立新的研究授权。');
-        if (
-          budget.chargedCostMicrosCny >= budget.limits.maxCostMicrosCny ||
-          budget.calls >= budget.limits.maxCalls ||
-          budget.chargedTokens >= budget.limits.maxTokens
-        )
-          invalid('任务累计预算已用尽，不能通过重试重置。');
+        if (budget.calls >= budget.limits.maxCalls)
+          invalid('任务累计调用次数已用尽，不能通过重试重置。');
         let attempt = previous,
           selection: SelectedProject,
           mode: 'initial' | 'supplement' = 'initial';
@@ -326,6 +348,8 @@ export class ResearchCommandService {
         let grants: { origin: string; pathPrefix: string }[] = [];
         let ordinal = (steps.at(-1)?.ordinal ?? -1) + 1;
         const authorizationId = randomUUID();
+        const repositoryTarget =
+          input.operation === 'retryResearchAndAuthorize' ? input.body.repositoryTarget : undefined;
         if (input.operation === 'selectProjectAndAuthorizeResearch') {
           this.waiting(task.workGeneration, previous, input.body.attemptId, ['awaiting_selection']);
           if (selectionRow) invalid('该任务已选定项目；更换项目需要新建任务。');
@@ -367,10 +391,71 @@ export class ResearchCommandService {
           if (input.operation === 'retryResearchAndAuthorize') {
             if (
               previous.id !== input.body.previousAttemptId ||
-              !['failed', 'cancelled'].includes(previous.status)
+              !['failed', 'cancelled', 'awaiting_research_retry'].includes(previous.status)
             )
-              invalid('重新执行必须关联当前已失败或停止的尝试。');
+              invalid('重新执行必须关联当前已失败、停止或等待重试研究的尝试。');
             if (previous.attemptNo >= 100) invalid('当前版本最多保留 100 次完整尝试。');
+            if (previous.status === 'awaiting_research_retry' && !repositoryTarget)
+              invalid('重新授权前，请确认新的仓库文件及待补读行号。', 'body/repositoryTarget');
+            if (repositoryTarget) {
+              const prior = [...steps]
+                .reverse()
+                .find(
+                  (step) => step.role === 'research' && step.runtimeMetadata?.repositoryCheckpoint,
+                );
+              const checkpoint = RepositoryResumeCheckpointSchema.safeParse(
+                prior?.runtimeMetadata?.repositoryCheckpoint,
+              );
+              if (
+                checkpoint.success &&
+                repositoryWindowCovered(repositoryTarget, checkpoint.data.windows)
+              )
+                invalid(
+                  '该行范围已在上次研究登记，请选择还有未读行的范围。',
+                  'body/repositoryTarget',
+                );
+              const collected = [...steps]
+                .reverse()
+                .find(
+                  (step) =>
+                    step.role === 'research' &&
+                    step.validatedOutput &&
+                    'materials' in step.validatedOutput,
+                );
+              const result = ResearchAcceptedResultSchema.safeParse(
+                collected?.validatedOutput &&
+                  Object.fromEntries(
+                    Object.entries(collected.validatedOutput).filter(
+                      ([key]) => key !== 'extraction',
+                    ),
+                  ),
+              );
+              if (
+                result.success &&
+                repositoryWindowCovered(
+                  repositoryTarget,
+                  result.data.materials.flatMap(({ repositoryLocation }) =>
+                    repositoryLocation
+                      ? [
+                          {
+                            path: repositoryLocation.path,
+                            start: repositoryLocation.lineStart,
+                            end: repositoryLocation.lineEnd,
+                          },
+                        ]
+                      : [],
+                  ),
+                )
+              )
+                invalid('该行范围已经读取，请选择新的取证目标。', 'body/repositoryTarget');
+            }
+            // A retryable attempt is still the task's single active attempt. Close it before
+            // inserting the replacement so the active-attempt uniqueness guard can hold.
+            if (previous.status === 'awaiting_research_retry')
+              await tx
+                .update(executionAttempts)
+                .set({ status: 'cancelled', finishedAt: now, nextRunAt: null })
+                .where(eq(executionAttempts.id, previous.id));
             const runtime = AgentConfigurationSchema.parse(this.options.agentConfiguration);
             const [accountConfig] = task.accountId
               ? await tx
@@ -420,7 +505,9 @@ export class ResearchCommandService {
                 requestedBy: actor.id,
                 createdAt: now,
                 nextRunAt: now,
-                currentStep: '等待 Supervisor 判断研究任务',
+                currentStep: input.body.sourcePlan
+                  ? '等待项目资料准备与内容生成'
+                  : '等待 Supervisor 判断研究任务',
               })
               .returning();
             if (!created) throw new Error('attempt insert failed');
@@ -435,6 +522,7 @@ export class ResearchCommandService {
           } else {
             this.waiting(task.workGeneration, previous, input.body.attemptId, [
               'awaiting_materials',
+              'awaiting_analysis',
               'awaiting_content',
             ]);
             if (pending) invalid('当前尝试已有待用授权，请先处理当前操作。');
@@ -446,25 +534,24 @@ export class ResearchCommandService {
               latest.resultId !== input.body.baseResultId ||
               latest.status !== 'completed'
             )
-              invalid('报告基版已变化，请重新读取当前最新报告。', 'body/baseResultId');
-            const report = ResearchAcceptedResultSchema.parse(latest.validatedOutput);
+              invalid('资料基版已变化，请重新读取当前最新资料。', 'body/baseResultId');
+            const report = ResearchAcceptedResultSchema.parse(
+              Object.fromEntries(
+                Object.entries(latest.validatedOutput ?? {}).filter(
+                  ([key]) => key !== 'extraction',
+                ),
+              ),
+            );
             if (
               report.execution.taskId !== taskId ||
               report.execution.attemptId !== attempt.id ||
               report.selectedProject.selectionId !== selection.selectionId
             )
-              invalid('研究报告归属不一致。');
+              invalid('正文资料归属不一致。');
             const questions = input.body.questionIds.map((id) =>
-              report.report.questions.find((q) => q.id === id),
+              report.request.questions.find((q) => q.id === id),
             );
-            const gaps = input.body.gapIds.map((id) => report.report.gaps.find((g) => g.id === id));
-            if (
-              questions.some((q) => !q) ||
-              gaps.some(
-                (g) => !g || g.questionIds.some((id) => !input.body.questionIds.includes(id)),
-              )
-            )
-              invalid('补查只能选择最新报告已有问题及其关联缺口。');
+            if (questions.some((q) => !q)) invalid('补查只能选择最新正文资料包关联的获取问题。');
             supplementScope = {
               questions: questions.map((q) => ({
                 id: q!.id,
@@ -472,7 +559,6 @@ export class ResearchCommandService {
                 severity: q!.severity,
                 reason: q!.reason,
               })),
-              gaps: gaps.map((g) => g!),
             };
             mode = 'supplement';
             baseResult = { id: report.id, version: report.version };
@@ -585,6 +671,101 @@ export class ResearchCommandService {
             }
           }
         }
+        const planInput =
+          input.body.sourcePlan ??
+          (policy.repositoryExecutor === 'dsh' ||
+          policy.skills.some((s) => s.name === 'github-repository-analyzer')
+            ? {
+                mode: 'readme_only' as const,
+                materials: [],
+                readmeText: null,
+                skipSourceIds: [],
+                continueWithAvailable: false,
+                repositoryAnalysis: { depth: 'standard' as const },
+              }
+            : undefined);
+        let sourcePlan: ResearchAuthorizationScope['sourcePlan'];
+        if (planInput) {
+          if (
+            planInput.repositoryAnalysis &&
+            !(
+              policy.repositoryExecutor === 'dsh' ||
+              policy.skills.some((s) => s.name === 'github-repository-analyzer')
+            )
+          )
+            invalid('当前执行尝试使用旧版研究配置，请重新开始执行以启用仓库分析。');
+          const makeRecord = (m: {
+            label: string;
+            sourceUrl: string | null;
+            text: string | null;
+            confirmFirstHand: boolean;
+          }) => {
+            const sourceId = randomUUID();
+            return {
+              source: {
+                id: sourceId,
+                label: m.label,
+                url: m.sourceUrl,
+                nature: 'user_provided' as const,
+                author: null,
+                publishedAt: null,
+              },
+              material:
+                m.text === null
+                  ? null
+                  : {
+                      id: randomUUID(),
+                      sourceId,
+                      version: 1,
+                      kind: 'pasted_text' as const,
+                      content: m.text,
+                      assetIds: [],
+                      segments: [],
+                      framePositions: [],
+                      capturedAt: now.toISOString(),
+                      truncated: false,
+                      coverage: null,
+                      firstHandConfirmation: m.confirmFirstHand
+                        ? { userId: actor.id, confirmedAt: now.toISOString(), materialVersion: 1 }
+                        : null,
+                    },
+            };
+          };
+          const planRecords = planInput.materials.map(makeRecord);
+          let readmeSourceId: string | null = null;
+          if (planInput.readmeText) {
+            const readme = makeRecord({
+              label: '手动提供的 README',
+              sourceUrl: null,
+              text: planInput.readmeText,
+              confirmFirstHand: false,
+            });
+            readmeSourceId = readme.source.id;
+            planRecords.push(readme);
+          }
+          sourcePlan = {
+            ...(policy.repositoryExecutor === 'dsh' ||
+            policy.skills.some((s) => s.name === 'github-repository-analyzer')
+              ? {
+                  repositoryAnalysis: planInput.repositoryAnalysis ?? {
+                    depth: 'standard' as const,
+                  },
+                }
+              : {}),
+            mode: planInput.mode,
+            records: planRecords,
+            readmeSourceId,
+            skipSourceIds: planInput.skipSourceIds,
+            continueWithAvailable: planInput.continueWithAvailable,
+          };
+          if (
+            records.length ||
+            grants.length ||
+            (input.operation === 'submitMaterialsAndAuthorizeResearch' &&
+              input.body.confirmExistingMaterials.length)
+          )
+            invalid('显式资料模式请通过 sourcePlan 提交资料，不能混用旧补查授权。');
+        }
         const runtime = AgentConfigurationSchema.parse(
           attempt.configSnapshot.mode === 'agent'
             ? attempt.configSnapshot.configuration.runtime
@@ -598,6 +779,8 @@ export class ResearchCommandService {
           clarifications: attempt.clarifications,
         };
         const scope = ResearchAuthorizationScopeSchema.parse({
+          ...(sourcePlan ? { sourcePlan } : {}),
+          ...(repositoryTarget ? { repositoryTarget } : {}),
           schemaVersion: '1.0',
           taskId,
           attemptId: attempt.id,
@@ -606,7 +789,13 @@ export class ResearchCommandService {
           mode,
           baseResult,
           taskInput: { ...taskInput, sha256: digest(taskInput) },
-          researchMethod: { ...policy, configVersion: attempt.configVersion },
+          researchMethod: {
+            ...policy,
+            ...(sourcePlan
+              ? { promptVersion: researchSourcePromptVersion(policy.promptVersion) }
+              : {}),
+            configVersion: attempt.configVersion,
+          },
           supplementScope,
           submissionId,
           submissionRecordCount: records.length,
@@ -623,21 +812,34 @@ export class ResearchCommandService {
           ),
           sources: {
             repositoryUrl: selection.repositoryUrl,
-            requiredSearchSites: ['bilibili', 'xiaohongshu', 'douyin'],
+            requiredSearchSites: sourcePlan ? [] : ['bilibili', 'xiaohongshu', 'douyin'],
             officialSites: grants,
           },
-          tools: ['WebSearch', 'WebFetch'],
+          tools: sourcePlan?.repositoryAnalysis
+            ? [
+                ...REPOSITORY_TOOLS,
+                ...(sourcePlan.mode === 'provided' ? RESEARCH_PRODUCTION_MEDIA_TOOLS : []),
+              ]
+            : sourcePlan
+              ? sourcePlan.mode === 'provided'
+                ? ['WebFetch', ...RESEARCH_PRODUCTION_MEDIA_TOOLS]
+                : ['WebFetch']
+              : policy.limits.maxVideoCalls > 0
+                ? ['WebSearch', 'WebFetch', ...RESEARCH_PRODUCTION_MEDIA_TOOLS]
+                : ['WebSearch', 'WebFetch'],
           budget: {
             taskId,
-            maxCostMicrosCny: budget.limits.maxCostMicrosCny,
+            maxCostMicrosCny: null,
             maxCalls: budget.limits.maxCalls,
-            maxTokens: budget.limits.maxTokens,
+            maxTokens: null,
             ...(runtime.research
               ? { webRequestMicrosCny: runtime.research.webRequestMicrosCny }
               : {}),
             pricing: runtime.pricing,
           },
         });
+        if (repositoryTarget && !scope.sourcePlan?.repositoryAnalysis)
+          invalid('指定补读目标必须授权仓库分析。', 'body/sourcePlan');
         await tx.insert(researchAuthorizations).values({
           id: authorizationId,
           taskId,
@@ -657,7 +859,7 @@ export class ResearchCommandService {
             authorizationId,
             baseResultId: input.body.baseResultId,
             questionIds: input.body.questionIds,
-            gapIds: input.body.gapIds,
+            gapIds: [],
             officialSiteGrants: grants,
             submittedBy: actor.id,
             submittedAt: now,
@@ -681,6 +883,24 @@ export class ResearchCommandService {
               })),
             );
         }
+        const resumeFrom =
+          input.operation === 'retryResearchAndAuthorize' &&
+          repositoryTarget &&
+          scope.sourcePlan?.repositoryAnalysis &&
+          [...steps].reverse().some((step) => {
+            if (step.role !== 'research') return false;
+            const checkpoint = RepositoryResumeCheckpointSchema.safeParse(
+              step.runtimeMetadata?.repositoryCheckpoint,
+            );
+            return (
+              checkpoint.success &&
+              checkpoint.data.windows.length > 0 &&
+              checkpoint.data.repositoryUrl === selection.repositoryUrl.replace(/\/$/, '') &&
+              checkpoint.data.depth === scope.sourcePlan?.repositoryAnalysis?.depth
+            );
+          })
+            ? previous.id
+            : undefined;
         await tx.insert(executionSteps).values({
           attemptId: attempt.id,
           ordinal,
@@ -698,14 +918,17 @@ export class ResearchCommandService {
                   : 'materials_submitted',
             authorizationId,
             submissionId,
+            ...(resumeFrom ? { repositoryResumeFromAttemptId: resumeFrom } : {}),
           },
         });
         await tx
           .update(executionAttempts)
           .set({
             status: 'queued',
-            currentStep: '等待 Supervisor 判断研究任务',
-            nextRunAt: now,
+            currentStep: input.body.sourcePlan
+              ? '等待项目资料准备与内容生成'
+              : '等待 Supervisor 判断研究任务',
+            nextRunAt: resumeFrom && this.options.repositoryTemporalRecovery ? null : now,
             error: null,
           })
           .where(eq(executionAttempts.id, attempt.id));
@@ -713,7 +936,9 @@ export class ResearchCommandService {
           .update(tasks)
           .set({
             executionStatus: 'queued',
-            currentStep: '等待 Supervisor 判断研究任务',
+            currentStep: input.body.sourcePlan
+              ? '等待项目资料准备与内容生成'
+              : '等待 Supervisor 判断研究任务',
             errorMessage: null,
             revision: task.revision + 1,
             updatedAt: now,
@@ -778,6 +1003,220 @@ export class ResearchCommandService {
         503,
         'DEPENDENCY_UNAVAILABLE',
         '研究操作暂不可用，请使用同一动作标识重试确认。',
+      );
+    }
+  }
+
+  /** 用户接受剩余核心缺口后重新排队 Supervisor：缺口进入 exclusions，不再阻断正文交接。
+   * 只登记“已接受”事实并重新判断，不放宽任何报告校验，也不改写历史资料包。 */
+  async acceptGaps(input: {
+    taskId: string;
+    actor: Session['member'];
+    key: string;
+    requestId: string;
+    body: OperationBodies['acceptResearchGapsAndContinue'];
+  }): Promise<{ data: TaskDetail; replayed: boolean }> {
+    const { taskId, actor, body } = input;
+    if (!uuid.test(taskId)) throw new AuthError(404, 'NOT_FOUND', '任务不存在或不可访问。');
+    if (!['admin', 'operator'].includes(actor.role))
+      throw new AuthError(403, 'FORBIDDEN', '当前成员无研究操作权限。');
+    if (input.key.length < 16 || input.key.length > 128)
+      throw new AuthError(400, 'VALIDATION_ERROR', '动作标识长度无效。');
+    const parsed = AcceptResearchGapsSchema.safeParse(body);
+    if (!parsed.success)
+      throw new AuthError(400, 'VALIDATION_ERROR', '接受缺口的请求无效。', undefined, {
+        conflict: null,
+        fieldErrors: parsed.error.issues.map((issue) => ({
+          field: `body/${issue.path.join('/')}`,
+          message: issue.message,
+        })),
+      });
+    const payload = parsed.data;
+    const scopeHash = digest([
+      actor.teamId,
+      actor.id,
+      'POST',
+      `/api/v1/tasks/${taskId.toLowerCase()}/research-gap-acceptances`,
+    ]);
+    const keyHash = digest(input.key);
+    const fingerprint = digest(payload);
+    const tid = taskId.toLowerCase();
+    try {
+      return await this.db.transaction(async (tx) => {
+        await tx.execute(sql`SET LOCAL lock_timeout = '5s'`);
+        await tx.execute(sql`SET LOCAL statement_timeout = '10s'`);
+        const lock = Buffer.from(digest([scopeHash, keyHash]), 'hex')
+          .readBigInt64BE()
+          .toString();
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(${lock}::bigint)`);
+        await lockEditorialTeam(tx, actor.teamId);
+        const [member] = await tx
+          .select()
+          .from(members)
+          .where(
+            and(
+              eq(members.id, actor.id),
+              eq(members.teamId, actor.teamId),
+              eq(members.status, 'active'),
+              eq(members.role, actor.role),
+              eq(members.version, actor.version),
+            ),
+          )
+          .for('share');
+        if (!member) throw new AuthError(403, 'FORBIDDEN', '成员身份已变更，请刷新身份。');
+        const [task] = await tx
+          .select()
+          .from(tasks)
+          .where(and(eq(tasks.id, tid), eq(tasks.teamId, actor.teamId)))
+          .for('update');
+        if (!task) throw new AuthError(404, 'NOT_FOUND', '任务不存在或不可访问。');
+        await this.read(tx, tid, actor);
+        const now = await executionNow(tx);
+        const [existing] = await tx
+          .select()
+          .from(idempotencyRecords)
+          .where(
+            and(
+              eq(idempotencyRecords.scopeHash, scopeHash),
+              eq(idempotencyRecords.keyHash, keyHash),
+            ),
+          );
+        if (existing && existing.expiresAt > now) {
+          if (existing.requestFingerprint !== fingerprint)
+            throw new AuthError(
+              409,
+              'IDEMPOTENCY_KEY_REUSED',
+              '同一动作标识不能用于不同的缺口接受请求。',
+            );
+          if (existing.status !== 'completed' || !existing.responseBody)
+            invalid('动作尚未确认，请使用同一标识重试。');
+          return { data: existing.responseBody as TaskDetail, replayed: true };
+        }
+        if (task.revision !== payload.expectedRevision)
+          invalid('任务已在其他窗口变化，请刷新后重试。');
+        if (task.executionStatus !== 'awaiting_materials' || !task.currentAttemptId)
+          invalid('当前任务不在待补资料状态。');
+        const [attempt] = await tx
+          .select()
+          .from(executionAttempts)
+          .where(eq(executionAttempts.id, task.currentAttemptId))
+          .for('update');
+        if (!attempt) invalid('当前尝试不存在，请刷新任务。');
+        if (attempt.id !== payload.attemptId) invalid('当前尝试已变化，请刷新后重试。');
+        this.waiting(attempt.generation, attempt, attempt.id, ['awaiting_materials']);
+        const [busy] = await tx
+          .select({ id: executionSteps.id })
+          .from(executionSteps)
+          .where(
+            and(
+              eq(executionSteps.attemptId, attempt.id),
+              sql`${executionSteps.status} IN ('queued', 'running')`,
+            ),
+          )
+          .limit(1);
+        if (busy) invalid('当前尝试仍有排队步骤，请等待其完成。');
+        const [latest] = await tx
+          .select()
+          .from(executionSteps)
+          .where(
+            and(
+              eq(executionSteps.attemptId, attempt.id),
+              eq(executionSteps.role, 'research'),
+              sql`${executionSteps.resultId} IS NOT NULL`,
+            ),
+          )
+          .orderBy(desc(executionSteps.ordinal))
+          .limit(1);
+        if (!latest?.validatedOutput || !latest.authorizationId || !latest.resultId)
+          invalid('尚未保存可交接的研究资料包。');
+        const report = validateResearchExtractionResult(latest.validatedOutput);
+        const resultId = latest.resultId;
+        if (resultId !== payload.resultId) invalid('研究资料包已更新，请刷新后重试。');
+        const gaps = new Map(report.extraction.gaps.map((gap) => [gap.id, gap]));
+        const gapIds = [...new Set(payload.gapIds)];
+        if (gapIds.some((id) => !gaps.has(id))) invalid('请求的缺口不属于当前研究资料包。');
+        const [last] = await tx
+          .select({ ordinal: executionSteps.ordinal })
+          .from(executionSteps)
+          .where(eq(executionSteps.attemptId, attempt.id))
+          .orderBy(desc(executionSteps.ordinal))
+          .limit(1);
+        await tx.insert(executionSteps).values({
+          attemptId: attempt.id,
+          ordinal: (last?.ordinal ?? -1) + 1,
+          role: 'supervisor',
+          status: 'queued',
+          authorizationId: latest.authorizationId,
+          parentStepId: latest.id,
+          runtimeMetadata: {
+            kind: 'supervisor',
+            trigger: 'gaps_accepted',
+            resultId,
+            acceptedGapIds: gapIds,
+            authorizationId: latest.authorizationId,
+          },
+        });
+        await tx
+          .update(executionAttempts)
+          .set({
+            status: 'queued',
+            currentStep: '已接受缺口，等待正文交接',
+            nextRunAt: now,
+            error: null,
+          })
+          .where(eq(executionAttempts.id, attempt.id));
+        await tx
+          .update(tasks)
+          .set({
+            executionStatus: 'queued',
+            currentStep: '已接受缺口，等待正文交接',
+            errorMessage: null,
+            revision: task.revision + 1,
+            updatedAt: now,
+          })
+          .where(eq(tasks.id, tid));
+        const data = await this.read(tx, tid, actor);
+        await tx.insert(auditEvents).values({
+          teamId: actor.teamId,
+          taskId: tid,
+          actorType: 'member',
+          actorId: actor.id,
+          action: 'research.gaps_accepted_and_continued',
+          targetType: 'research_result',
+          targetId: resultId,
+          beforeRevision: task.revision,
+          afterRevision: task.revision + 1,
+          outcome: 'succeeded',
+          reason: `accepted-gaps:${gapIds.join(',')}`,
+          requestId: input.requestId,
+          createdAt: now,
+        });
+        if (existing)
+          await tx.delete(idempotencyRecords).where(eq(idempotencyRecords.id, existing.id));
+        await tx.insert(idempotencyRecords).values({
+          scopeHash,
+          keyHash,
+          requestFingerprint: fingerprint,
+          status: 'completed',
+          responseStatus: 202,
+          responseBody: data,
+          createdAt: now,
+          expiresAt: new Date(now.getTime() + 86_400_000),
+        });
+        return { data, replayed: false };
+      });
+    } catch (error) {
+      if (error instanceof AuthError) throw error;
+      if (databaseErrorCode(error) === '23505')
+        throw new AuthError(
+          409,
+          'INVALID_STATE',
+          '缺口接受动作已存在或状态已变化，请读取当前任务。',
+        );
+      throw new AuthError(
+        503,
+        'DEPENDENCY_UNAVAILABLE',
+        '接受缺口暂不可用，请使用同一动作标识重试确认。',
       );
     }
   }

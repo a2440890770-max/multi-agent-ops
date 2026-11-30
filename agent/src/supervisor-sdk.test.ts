@@ -15,6 +15,7 @@ import { SupervisorError } from './agents/supervisor/types.js';
 // No business database, real model credential, external provider or fee.
 const context: SupervisorContext = {
   schemaVersion: '2.0',
+  acceptedGapIds: [],
   execution: {
     taskId: 'offline-task',
     attemptId: 'offline-attempt',
@@ -77,8 +78,10 @@ for (const mode of [
   'fixed',
   'denied-then-fixed',
   'schema-denied-then-fixed',
-  'denied-then-token-limit',
+  'denied-then-high-usage',
   'reference-denied-then-fixed',
+  'provider-balance',
+  'go-encoded-arrays',
 ] as const) {
   test(`真实 SDK 工具可见性与输出生成：${mode}`, { timeout: 30000 }, async () => {
     const requests: { path: string; tools: string[] }[] = [];
@@ -102,10 +105,22 @@ for (const mode of [
         res.end('{}');
         return;
       }
-      const hasTool =
-        tools.includes('StructuredOutput') && !(mode === 'denied-then-token-limit' && count > 1);
+      if (mode === 'provider-balance') {
+        res.writeHead(402, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            type: 'error',
+            error: {
+              type: 'billing_error',
+              message: 'Insufficient Balance private-provider-message',
+            },
+          }),
+        );
+        return;
+      }
+      const hasTool = tools.includes('StructuredOutput');
       const chosen =
-        (mode === 'denied-then-fixed' || mode === 'denied-then-token-limit') && count === 1
+        (mode === 'denied-then-fixed' || mode === 'denied-then-high-usage') && count === 1
           ? { ...output, hotListSnapshotId: 'wrong-board' }
           : mode === 'schema-denied-then-fixed' && count === 1
             ? { ...output, summary: 42 }
@@ -127,19 +142,27 @@ for (const mode of [
             type: 'tool_use',
             id: `toolu_offline_${count}`,
             name: 'StructuredOutput',
-            input: chosen,
+            input:
+              mode === 'go-encoded-arrays'
+                ? {
+                    ...output,
+                    basisRefs: JSON.stringify(output.basisRefs),
+                    defaultsUsed: '[]',
+                    warnings: '[]',
+                  }
+                : chosen,
           }
         : { type: 'text', text: JSON.stringify(output) };
       const message = {
         id: `msg_offline_${count}`,
         type: 'message',
         role: 'assistant',
-        model: 'deepseek-flash',
+        model: 'deepseek-v4.1-flash',
         content: [block],
         stop_reason: hasTool ? 'tool_use' : 'end_turn',
         stop_sequence: null,
         usage: {
-          input_tokens: mode === 'denied-then-token-limit' && count > 1 ? 2000 : 100,
+          input_tokens: mode === 'denied-then-high-usage' && count > 1 ? 2000 : 100,
           output_tokens: 40,
           cache_read_input_tokens: 0,
           cache_creation_input_tokens: 0,
@@ -189,8 +212,14 @@ for (const mode of [
     assert.ok(address && typeof address !== 'string');
     try {
       const run = runSupervisor(context, {
-        ...(mode === 'denied-then-token-limit' ? { maxTotalTokens: 1000 } : {}),
-        env: { PATH: process.env.PATH, HOME: process.env.HOME, DEEPSEEK_API_KEY: 'offline-dummy' },
+        ...(mode === 'denied-then-high-usage' ? { maxTotalTokens: 1000 } : {}),
+        env: {
+          PATH: process.env.PATH,
+          HOME: process.env.HOME,
+          ...(mode === 'go-encoded-arrays'
+            ? { OPENCODE_API_KEY: 'offline-dummy' }
+            : { OPENCODE_API_KEY: 'offline-dummy' }),
+        },
         limits: {
           timeoutMs: 20000,
           maxTurns: 4,
@@ -199,6 +228,7 @@ for (const mode of [
           maxBudgetUsd: 0.1,
         },
         query: ({ prompt, options }) => {
+          assert.equal(options.maxBudgetUsd, undefined);
           options.env = {
             ...options.env,
             ANTHROPIC_BASE_URL: `http://127.0.0.1:${address.port}`,
@@ -213,7 +243,16 @@ for (const mode of [
           return query({ prompt, options });
         },
       });
-      if (mode === 'legacy' || mode === 'global-only') {
+      if (mode === 'provider-balance') {
+        await assert.rejects(run, (error: unknown) => {
+          assert.ok(error instanceof SupervisorError);
+          assert.equal(error.code, 'SUPERVISOR_MODEL_BALANCE_INSUFFICIENT');
+          assert.equal(error.diagnostic?.sdkTrace?.structuredToolRequests, 0);
+          assert.doesNotMatch(JSON.stringify(error), /private-provider-message/);
+          return true;
+        });
+        assert.equal(count, 1);
+      } else if (mode === 'legacy' || mode === 'global-only') {
         await assert.rejects(run, (error: unknown) => {
           assert.ok(error instanceof SupervisorError);
           assert.equal(error.diagnostic?.errorType, 'missing_structured_output');
@@ -222,22 +261,16 @@ for (const mode of [
           return true;
         });
         assert.ok(requests.every((r) => !r.tools.includes('StructuredOutput')));
-      } else if (mode === 'denied-then-token-limit') {
-        await assert.rejects(run, (error: unknown) => {
-          assert.ok(error instanceof SupervisorError);
-          assert.equal(error.code, 'SUPERVISOR_TOKEN_LIMIT');
-          assert.equal(error.diagnostic?.sdkTrace?.tokenObservation?.limit, 1000);
-          assert.ok((error.diagnostic?.sdkTrace?.tokenObservation?.observed ?? 0) >= 1000);
-          assert.deepEqual(error.diagnostic?.sdkTrace?.outputRejections, [
-            {
-              code: 'SUPERVISOR_SELECTION_INVALID',
-              phase: 'semantic',
-              issues: [{ path: 'hotListSnapshotId', code: 'semantic_mismatch' }],
-            },
-          ]);
-          return true;
-        });
-        assert.equal(count, 2);
+      } else if (mode === 'denied-then-high-usage') {
+        const result = await run;
+        assert.deepEqual(result.output, output);
+        assert.equal(result.metadata.sdkTrace?.tokenObservation?.limit, null);
+        assert.ok((result.metadata.sdkTrace?.tokenObservation?.observed ?? 0) >= 1000);
+        assert.equal(
+          result.metadata.sdkTrace?.outputRejections?.[0]?.code,
+          'SUPERVISOR_SELECTION_INVALID',
+        );
+        assert.ok(count >= 2);
       } else {
         const result = await run;
         assert.deepEqual(SupervisorOutputSchema.parse(result.output), output);

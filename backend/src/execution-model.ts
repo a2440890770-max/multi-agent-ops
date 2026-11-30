@@ -1,4 +1,9 @@
-import type { AgentStep, ContentVersion, ExecutionAttempt } from '@multi-agent-ops/shared';
+import {
+  ContentPlanSchema,
+  type AgentStep,
+  type ContentVersion,
+  type ExecutionAttempt,
+} from '@multi-agent-ops/shared';
 import { executionAttempts, executionSteps, taskContents } from './schema.js';
 
 export const mockStages = [
@@ -14,8 +19,12 @@ export const activeAttempt = (status: string) =>
     'awaiting_clarification',
     'awaiting_selection',
     'awaiting_materials',
+    'awaiting_analysis',
+    'awaiting_research_retry',
     'awaiting_content',
   ].includes(status);
+
+const responsePlanSchema = ContentPlanSchema.strip();
 
 export function attemptModel(row: typeof executionAttempts.$inferSelect): ExecutionAttempt {
   return {
@@ -38,7 +47,7 @@ export function attemptModel(row: typeof executionAttempts.$inferSelect): Execut
     cancelReason: row.cancelReason,
     stoppedAt: row.stoppedAt?.toISOString() ?? null,
     error: row.error,
-    traceUrl: null,
+    traceUrl: row.langfuseTraceUrl,
     control: {
       limits: row.executionLimits,
       activeElapsedMs: row.activeElapsedMs,
@@ -55,28 +64,36 @@ export function contentModel(row: typeof taskContents.$inferSelect): ContentVers
     parentVersionId: row.parentVersionId,
     versionNo: row.versionNo,
     body: row.body,
+    plan: row.plan ? responsePlanSchema.parse(row.plan) : null,
+    planHash: row.planHash,
+    revisionRound: row.revisionRound,
     contentHash: row.contentHash,
     sourceKind: row.sourceKind,
     revisionRoundId: null,
-    sourceRefs: [],
-    usedMemoryRefs: [],
+    sourceRefs: row.plan
+      ? [{ id: row.selectionId!, label: row.plan.projectName, url: row.plan.projectLink }]
+      : [],
+    usedMemoryRefs: row.usedMemoryRefs,
+    memoryInvalidatedAt: row.memoryInvalidatedAt?.toISOString() ?? null,
     createdBy: row.createdBy,
     createdAt: row.createdAt.toISOString(),
   };
 }
 
 export function stepModel(row: typeof executionSteps.$inferSelect, outputId?: string): AgentStep {
+  const output = row.validatedOutput;
+  const editorialOutput = output && 'result' in output ? output : null;
   return {
     id: row.id,
     attemptId: row.attemptId,
-    reviewCycleId: null,
+    reviewCycleId: row.reviewCycleId,
     role: row.role,
     status: row.status,
     inputVersionRefs: row.inputSnapshotId ? [row.inputSnapshotId] : [],
     outputVersionRefs:
       row.role === 'content' && row.status === 'completed' && outputId ? [outputId] : [],
     sourceRefs: [],
-    usedMemoryRefs: [],
+    usedMemoryRefs: row.usedMemoryRefs,
     durationMs: row.durationMs,
     execution: {
       startedAt: row.startedAt?.toISOString() ?? null,
@@ -85,7 +102,20 @@ export function stepModel(row: typeof executionSteps.$inferSelect, outputId?: st
       nextRetryAt: row.nextCallAt?.toISOString() ?? null,
     },
     error: row.error,
-    traceUrl: null,
+    traceUrl: row.langfuseTraceUrl,
+    revisionRound: row.revisionRound,
+    editorialOutput:
+      editorialOutput &&
+      'researchResultId' in editorialOutput &&
+      editorialOutput.result.outcome === 'generated'
+        ? {
+            ...editorialOutput,
+            result: {
+              ...editorialOutput.result,
+              plan: responsePlanSchema.parse(editorialOutput.result.plan),
+            },
+          }
+        : editorialOutput,
     supervisorOutput:
       row.validatedOutput && 'decision' in row.validatedOutput ? row.validatedOutput : null,
   };

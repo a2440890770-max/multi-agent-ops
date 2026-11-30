@@ -18,7 +18,7 @@ import { TaskRequestError } from '../task-api.js';
 type Fields = {
   conclusion: 'published' | 'not_published' | 'unknown';
   url: string;
-  uid: string;
+  accountId: string;
   body: string;
   note: string;
   confirmed: boolean;
@@ -33,7 +33,7 @@ type Pending = {
 const initial = (revision: number): Fields => ({
   conclusion: 'published',
   url: '',
-  uid: '',
+  accountId: '',
   body: '',
   note: '',
   confirmed: false,
@@ -53,7 +53,7 @@ function validFields(v: unknown): v is Fields {
   return (
     object(v) &&
     ['published', 'not_published', 'unknown'].includes(v.conclusion as string) &&
-    ['url', 'uid', 'body', 'note'].every((k) => typeof v[k] === 'string') &&
+    ['url', 'accountId', 'body', 'note'].every((k) => typeof v[k] === 'string') &&
     String(v.body).length <= 20000 &&
     String(v.note).length <= 2000 &&
     typeof v.confirmed === 'boolean' &&
@@ -85,12 +85,13 @@ const save = (key: string, value: unknown) => {
 function canonicalUrl(value: string | undefined) {
   if (!value) return null;
   try {
-    const u = new URL(value);
-    u.search = '';
-    u.hash = '';
-    u.pathname = u.pathname.replace(/\/$/, '');
-    if (u.hostname === 'www.weibo.com') u.hostname = 'weibo.com';
-    return u.href;
+    const url = new URL(value);
+    if (!['douyin.com', 'www.douyin.com'].includes(url.hostname)) return null;
+    url.hostname = 'www.douyin.com';
+    url.search = '';
+    url.hash = '';
+    url.pathname = url.pathname.replace(/\/$/, '');
+    return url.href;
   } catch {
     return value;
   }
@@ -104,7 +105,7 @@ function recorded(operation: PublishOperation, pending: Pending, actorId: string
       r.requestedConclusion === pending.body.conclusion &&
       r.note === pending.body.note &&
       r.observedBody === (pending.body.observedBody ?? null) &&
-      r.observedAccountUid === (pending.body.observedAccountUid ?? null) &&
+      r.observedAccountId === (pending.body.observedAccountId ?? null) &&
       r.url === canonicalUrl(pending.body.url) &&
       r.manualConfirmed === (pending.body.manualConfirmed ?? false) &&
       r.previousDispatchFenced === (pending.body.previousDispatchFenced ?? false),
@@ -134,12 +135,12 @@ export function VerificationHistory({ operation }: { operation: PublishOperation
           </p>
           <p>确认方式：人工核实 · 操作人：{r.actorId}</p>
           <p>
-            实际账号 UID：{r.observedAccountUid ?? '未提供'} · 微博标识：
+            实际账号标识：{r.observedAccountId ?? '未提供'} · 作品标识：
             {r.platformPostId ?? '未提供'}
           </p>
           {r.url && (
             <a href={r.url} target="_blank" rel="noopener noreferrer">
-              查看回填微博
+              查看回填抖音作品
             </a>
           )}
           <p className="editorial-id">
@@ -235,21 +236,17 @@ export function PublicationResults({
       }
       if (
         fields.conclusion === 'published' &&
-        (!fields.url.trim() || !fields.uid.trim() || !fields.body.trim() || !fields.confirmed)
+        (!fields.url.trim() || !fields.accountId.trim() || !fields.body.trim() || !fields.confirmed)
       ) {
-        setError('请填写微博单条链接、实际账号 UID 和实际正文，并完成人工核对确认。');
+        setError('请填写抖音作品链接、实际账号标识和实际正文，并完成人工核对确认。');
         return;
       }
       if (fields.conclusion === 'not_published' && (!fields.confirmed || !fields.fenced)) {
         setError('请确认未发布，并确认原交接已停止、不会再继续发布。');
         return;
       }
-      if (
-        fields.conclusion !== 'not_published' &&
-        fields.uid &&
-        !/^[1-9][0-9]{0,19}$/.test(fields.uid)
-      ) {
-        setError('实际账号 UID 须为有效数字 UID。');
+      if (fields.accountId && !/^[A-Za-z0-9_-]{1,128}$/.test(fields.accountId)) {
+        setError('实际抖音账号标识格式无效。');
         return;
       }
     }
@@ -269,7 +266,7 @@ export function PublicationResults({
         ...(fields.conclusion !== 'not_published'
           ? {
               ...(fields.url.trim() ? { url: fields.url.trim() } : {}),
-              ...(fields.uid ? { observedAccountUid: fields.uid } : {}),
+              ...(fields.accountId ? { observedAccountId: fields.accountId } : {}),
               ...(fields.body ? { observedBody: fields.body } : {}),
             }
           : {}),
@@ -322,7 +319,7 @@ export function PublicationResults({
       {notice && <Notice>{notice}</Notice>}
       {pending && (
         <Notice tone="warning">
-          上次回填结果尚未确认。先查询原交接；查不到原记录时再用原请求确认。不要再次发布微博。
+          上次回填结果尚未确认。先查询原交接；查不到原记录时再用原请求确认。不要再次发布抖音。
         </Notice>
       )}
       {pending && (
@@ -390,26 +387,26 @@ export function PublicationResults({
             {fields.conclusion !== 'not_published' && (
               <>
                 <label>
-                  微博单条链接
+                  抖音单条链接
                   <input
-                    aria-label="微博单条链接"
+                    aria-label="抖音单条链接"
                     type="url"
                     maxLength={2048}
                     required={fields.conclusion === 'published'}
-                    placeholder="https://weibo.com/账号UID/微博标识"
+                    placeholder="https://www.douyin.com/note/作品ID 或 /video/作品ID"
                     value={fields.url}
                     onChange={(e) => edit('url', e.target.value)}
                   />
                 </label>
                 <label>
-                  实际发布账号 UID
+                  实际发布账号标识
                   <input
-                    aria-label="实际发布账号 UID"
-                    inputMode="numeric"
-                    maxLength={20}
+                    aria-label="实际发布账号标识"
+                    inputMode="text"
+                    maxLength={128}
                     required={fields.conclusion === 'published'}
-                    value={fields.uid}
-                    onChange={(e) => edit('uid', e.target.value)}
+                    value={fields.accountId}
+                    onChange={(e) => edit('accountId', e.target.value)}
                     placeholder={`请核对冻结账号 ${operation.snapshot.account.platformAccountId}`}
                   />
                 </label>
@@ -425,7 +422,7 @@ export function PublicationResults({
                   />
                 </label>
                 <p className="muted">
-                  请从实际发布的微博核对并填写，保留全部空格和换行。系统会与冻结批准原文比较。
+                  请从实际发布的抖音核对并填写，保留全部空格和换行。系统会与冻结批准原文比较。
                 </p>
               </>
             )}
@@ -448,7 +445,7 @@ export function PublicationResults({
               />
               {fields.conclusion === 'not_published'
                 ? '我已明确核实本次交接尚未发布'
-                : '我已打开该条微博，核对实际账号和完整正文'}
+                : '我已打开该条抖音，核对实际账号和完整正文'}
             </label>
             {fields.conclusion === 'not_published' && (
               <label className="account-check">
@@ -511,7 +508,7 @@ export function PublicationHistory({ detail }: { detail: TaskDetail }) {
           </summary>
           <p className="editorial-id">交接编号：{op.id}</p>
           <p>
-            冻结账号：{op.snapshot.account.displayName} · UID：
+            冻结账号：{op.snapshot.account.displayName} · 账号标识：
             {op.snapshot.account.platformAccountId}
           </p>
           <VerificationHistory operation={op} />

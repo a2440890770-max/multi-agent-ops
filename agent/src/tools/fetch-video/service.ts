@@ -97,6 +97,39 @@ async function directory(path: string) {
     throw new VideoError('STORAGE_ERROR', '媒体目录不能是符号链接。');
 }
 
+/** `kill(pid, 0)` probes liveness; EPERM means the process exists but belongs to someone else. */
+const processAlive = (pid: number): boolean => {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return object(error).code === 'EPERM';
+  }
+};
+
+/**
+ * A lock left behind by SIGKILL/crash can never be removed by its owner. Metadata written at
+ * acquisition time (pid + timestamp) lets the next caller reclaim it instead of reporting
+ * RESOURCE_BUSY forever.
+ */
+async function staleVideoLock(path: string, maxAgeMs: number): Promise<boolean> {
+  try {
+    const info = await lstat(path);
+    if (!info.isFile() || info.isSymbolicLink()) return false;
+    if (Date.now() - info.mtimeMs > maxAgeMs) return true;
+    const value = object(JSON.parse(await readFile(path, 'utf8')));
+    const pid = typeof value.pid === 'number' ? value.pid : 0;
+    const createdAt = typeof value.createdAt === 'number' ? value.createdAt : 0;
+    // Locks written by older builds carry no owner metadata; only their age can judge them.
+    if (!pid || !createdAt) return false;
+    if (Date.now() - createdAt > maxAgeMs) return true;
+    return !processAlive(pid);
+  } catch {
+    return false;
+  }
+}
+
 async function checksum(path: string, signal: AbortSignal) {
   const hash = createHash('sha256');
   for await (const chunk of createReadStream(path, { signal })) hash.update(chunk as Buffer);
@@ -112,6 +145,22 @@ export function createFetchVideoService(options: FetchVideoOptions) {
   const taskDirectory = join(config.mediaRoot, digest(execution.taskId));
   const fingerprint = (source: RegisteredVideoSource) =>
     digest(JSON.stringify([source.sourceId, source.url, config.maxResolution]));
+  const lockMaxAgeMs = config.timeoutMs + 60_000;
+  async function acquireLock(path: string): Promise<Awaited<ReturnType<typeof open>>> {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const handle = await open(path, 'wx', 0o600);
+        // Owner metadata is what lets the next caller reclaim an abandoned lock.
+        await handle.writeFile(JSON.stringify({ pid: process.pid, createdAt: Date.now() }));
+        return handle;
+      } catch (error) {
+        if (object(error).code !== 'EEXIST') throw error;
+        if (attempt > 0 || !(await staleVideoLock(path, lockMaxAgeMs))) break;
+        await rm(path, { force: true });
+      }
+    }
+    throw new VideoError('RESOURCE_BUSY', '当前任务正在获取同一视频，请等待原调用完成。', true);
+  }
 
   async function authorized(sourceId: string, signal: AbortSignal) {
     signal.throwIfAborted();
@@ -210,17 +259,7 @@ export function createFetchVideoService(options: FetchVideoOptions) {
         const key = fingerprint(source);
         indexPath = join(taskDirectory, `${key}.json`);
         lockPath = join(taskDirectory, `${key}.lock`);
-        try {
-          lock = await open(lockPath, 'wx', 0o600);
-        } catch (error) {
-          if (object(error).code === 'EEXIST')
-            throw new VideoError(
-              'RESOURCE_BUSY',
-              '当前任务正在获取同一视频，请等待原调用完成。',
-              true,
-            );
-          throw error;
-        }
+        lock = await acquireLock(lockPath);
         try {
           const indexStat = await lstat(indexPath);
           if (indexStat.isFile() && indexStat.size < 1024) {

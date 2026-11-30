@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import {
   SelectProjectAndAuthorizeResearchSchema,
   SubmitMaterialsAndAuthorizeResearchSchema,
   normalizeResearchSiteGrant,
+  ResearchAuthorizationPolicySchema,
 } from '../src/index.js';
 
 const attemptId = '11111111-1111-4111-8111-111111111111';
@@ -12,7 +14,6 @@ const supplement = () => ({
   attemptId,
   baseResultId: 'r-1',
   questionIds: ['q-1'],
-  gapIds: [],
   materials: [],
   confirmExistingMaterials: [],
   officialSiteGrants: [],
@@ -135,6 +136,52 @@ test('资料正文原样保留，传输长度与一次提交总量有限', () =>
         text: '字'.repeat(20_000),
       })),
     }).success,
+    false,
+  );
+});
+
+test('仓库导航 1.2.0 可以冻结授权，保留 1.1.0 历史结构且拒绝未知版本', () => {
+  const { context } = JSON.parse(
+    readFileSync(new URL('./fixtures/research.json', import.meta.url), 'utf8'),
+  );
+  const policy = {
+    promptVersion: 'fixture-v1',
+    toolPolicyVersion: context.runtimeContext.toolPolicyVersion,
+    configVersion: 1,
+    skills: context.runtimeContext.skills.map((s: object) => ({
+      ...s,
+      contentSha256: 'a'.repeat(64),
+    })),
+    limits: context.runtimeContext.limits,
+  };
+  for (const version of ['1.1.0', '1.2.0']) {
+    const value = structuredClone(policy);
+    value.skills[0].version = version;
+    assert.ok(ResearchAuthorizationPolicySchema.safeParse(value).success);
+  }
+  policy.skills[0].version = '999.0.0';
+  assert.equal(ResearchAuthorizationPolicySchema.safeParse(policy).success, false);
+});
+
+test('DSH 仓库执行器可独立授权，历史仓库 Skill 策略仍可读取', () => {
+  const { context } = JSON.parse(
+    readFileSync(new URL('./fixtures/research.json', import.meta.url), 'utf8'),
+  );
+
+  const policy = {
+    promptVersion: 'research-dsh',
+    toolPolicyVersion: 'repository-dsh',
+    configVersion: 1,
+    repositoryExecutor: 'dsh',
+    skills: context.runtimeContext.skills
+      .filter((skill: { name: string }) => skill.name === 'video-content-extraction')
+      .map((skill: object) => ({ ...skill, contentSha256: 'a'.repeat(64) })),
+    limits: context.runtimeContext.limits,
+  };
+  assert.ok(ResearchAuthorizationPolicySchema.safeParse(policy).success);
+  assert.equal(
+    ResearchAuthorizationPolicySchema.safeParse({ ...policy, repositoryExecutor: undefined })
+      .success,
     false,
   );
 });

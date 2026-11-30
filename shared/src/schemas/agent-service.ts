@@ -1,4 +1,10 @@
+import { ResearchExtractionResultSchema } from './research-extraction.js';
 import { z } from 'zod';
+import { AnalysisCheckpointSchema } from './project-analysis.js';
+import {
+  RepositoryResumeCheckpointSchema,
+  RepositoryResumeTargetSchema,
+} from './repository-delivery.js';
 import {
   SupervisorContextSchema,
   SupervisorOutputSchema,
@@ -8,6 +14,7 @@ import { ResearchAcceptedResultSchema } from './research.js';
 import { GithubHotListSchema } from './research.js';
 import { ResearchAuthorizationScopeSchema } from './research-commands.js';
 import { ResearchWebConfigSchema } from './research-web.js';
+import { ReviewReferenceFailureSchema } from './review.js';
 
 /** Safe metadata plus explicitly scoped rejected reference strings; no full model text. */
 export const SupervisorSdkTraceSchema = z.strictObject({
@@ -50,7 +57,7 @@ export const SupervisorSdkTraceSchema = z.strictObject({
   structuredToolDenied: z.int().nonnegative(),
   tokenObservation: z
     .strictObject({
-      limit: z.int().positive(),
+      limit: z.int().positive().nullable(),
       observed: z.int().nonnegative(),
       uniqueMessages: z.int().nonnegative(),
     })
@@ -69,11 +76,16 @@ export const SupervisorSdkTraceSchema = z.strictObject({
           'SUPERVISOR_EVIDENCE_INSUFFICIENT',
           'SUPERVISOR_CLAIM_INVALID',
           'SUPERVISOR_EXCLUSION_INVALID',
+          'SUPERVISOR_EXTRACTION_REQUIRED',
           'SUPERVISOR_OUTPUT_ATTEMPTS_EXHAUSTED',
           'RESEARCH_NOT_COMPLETED',
+          'REVIEW_BASIS_REF_INVALID',
+          'REVIEW_ISSUE_REF_INVALID',
+          'REVIEW_SUGGESTION_REF_INVALID',
         ]),
         phase: z.enum(['schema', 'semantic', 'policy']),
         referenceFailure: SupervisorReferenceFailureSchema.optional(),
+        reviewReferenceFailure: ReviewReferenceFailureSchema.optional(),
         issues: z
           .array(
             z.strictObject({
@@ -103,6 +115,21 @@ export const SupervisorSdkTraceSchema = z.strictObject({
     .max(6),
 });
 export type SupervisorSdkTrace = z.infer<typeof SupervisorSdkTraceSchema>;
+/** Fixed tool labels only; raw provider errors and tool arguments are never persisted. */
+export const EditorialToolFailureSchema = z.strictObject({
+  tool: z.enum([
+    'Agent',
+    'Task',
+    'StructuredOutput',
+    'load_skill',
+    'read_skill_resource',
+    'memory_query',
+    'other',
+  ]),
+  origin: z.enum(['supervisor', 'child', 'unknown']),
+  interrupted: z.boolean(),
+  category: z.enum(['insufficient_balance', 'unknown']),
+});
 export const StructuredOutputDiagnosticSchema = z.strictObject({
   hasStructuredOutput: z.boolean(),
   errorType: z.enum([
@@ -125,6 +152,8 @@ export const StructuredOutputDiagnosticSchema = z.strictObject({
     .max(20),
   sdkTrace: SupervisorSdkTraceSchema.optional(),
   referenceFailure: SupervisorReferenceFailureSchema.optional(),
+  reviewReferenceFailure: ReviewReferenceFailureSchema.optional(),
+  editorialToolFailure: EditorialToolFailureSchema.optional(),
 });
 export type StructuredOutputDiagnostic = z.infer<typeof StructuredOutputDiagnosticSchema>;
 
@@ -137,7 +166,8 @@ export const AgentExecutionLeaseSchema = z.strictObject({
 export const SupervisorLimitsSchema = z.strictObject({
   timeoutMs: z.int().min(1).max(3_600_000),
   maxTurns: z.int().min(1).max(100),
-  maxBudgetUsd: z.number().positive().max(100),
+  // Legacy compatibility only; runtime never supplies an SDK spending cap.
+  maxBudgetUsd: z.number().nonnegative().nullable().default(null),
   maxOutputTokens: z.int().min(1).max(64_000),
   maxOutputAttempts: z.int().min(1).max(10),
 });
@@ -161,7 +191,7 @@ export const SupervisorEventSchema = z.strictObject({
 });
 export const SupervisorRunResultSchema = z.strictObject({
   output: SupervisorOutputSchema,
-  researchResults: z.array(ResearchAcceptedResultSchema),
+  researchResults: z.array(z.union([ResearchExtractionResultSchema, ResearchAcceptedResultSchema])),
   metadata: z.strictObject({
     model: z.string().min(1),
     sessionId: z.string().nullable(),
@@ -185,6 +215,16 @@ export const SupervisorRunResultSchema = z.strictObject({
       }),
     ),
     sdkTrace: SupervisorSdkTraceSchema.optional(),
+    /**
+     * Langfuse trace of this run. Omitted when observability is disabled;
+     * url is null only when LANGFUSE_PROJECT_ID is not configured.
+     */
+    trace: z
+      .strictObject({
+        id: z.string().regex(/^[0-9a-f]{32}$/),
+        url: z.url().nullable(),
+      })
+      .optional(),
   }),
 });
 export const AgentRunRequestSchema = z.strictObject({
@@ -193,12 +233,18 @@ export const AgentRunRequestSchema = z.strictObject({
   lease: AgentExecutionLeaseSchema,
   context: SupervisorContextSchema,
   limits: SupervisorLimitsSchema,
-  maxTotalTokens: z.int().positive(),
-  acceptedResearchResults: z.array(ResearchAcceptedResultSchema),
+  // Legacy compatibility only; accumulated tokens are observed without enforcing a cap.
+  maxTotalTokens: z.int().positive().nullable().default(null),
+  acceptedResearchResults: z.array(
+    z.union([ResearchExtractionResultSchema, ResearchAcceptedResultSchema]),
+  ),
   research: z
     .strictObject({
       scope: ResearchAuthorizationScopeSchema,
       webConfig: ResearchWebConfigSchema.omit({ root: true }),
+      analysisCheckpoints: z.array(AnalysisCheckpointSchema).max(1024).optional(),
+      repositoryCheckpoint: RepositoryResumeCheckpointSchema.optional(),
+      repositoryTarget: RepositoryResumeTargetSchema.optional(),
     })
     .optional(),
 });

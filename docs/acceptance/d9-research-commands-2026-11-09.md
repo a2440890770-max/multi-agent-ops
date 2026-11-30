@@ -1,6 +1,6 @@
 # D9 共享研究命令与三组原子事务
 
-2026-11-10 更新：Research 执行链与最小页面已完成接线及离线验证，见[验收与启用方案](../acceptance/d9-backend-agent-pr-2026-11-10.md)。业务迁移与真实付费调用尚未执行。
+2026-11-10 更新：Research 执行链与最小页面已完成接线及离线验证，见[验收与启用方案](../acceptance/d9-research-execution-2026-11-10.md)。业务迁移与真实付费调用尚未执行。
 
 2026-11-09，Asia/Shanghai。依据[用户决定](../design/d9-selection-research-authorization.md)和[接口与事务设计](../design/d9-research-api-transactions.md)，本批实现用户在每轮研究前的命令入口及持久化，尚未接通实际 Research 执行。
 

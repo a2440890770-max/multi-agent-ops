@@ -138,7 +138,7 @@ try {
 } catch (error) {
   let message = error instanceof Error ? error.message : 'Memory verification failed';
   for (const name of [
-    'DEEPSEEK_API_KEY',
+    'OPENCODE_API_KEY',
     'OPENAI_API_KEY',
     'MEM0_DATABASE_URL',
     'MEM0_POSTGRES_PASSWORD',

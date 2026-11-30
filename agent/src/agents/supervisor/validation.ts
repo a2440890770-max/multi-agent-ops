@@ -17,6 +17,50 @@ import {
   StructuredOutputValidationError,
 } from '../../structured-model.js';
 
+/** Go's Messages translation can encode array and object tool parameters as JSON strings. */
+export function decodeOpenCodeGoSupervisorOutput(value: unknown): unknown {
+  const isRecord = (item: unknown): item is Record<string, unknown> =>
+    item !== null && typeof item === 'object' && !Array.isArray(item);
+  const decode = (item: unknown, accepts: (decoded: unknown) => boolean) => {
+    if (typeof item !== 'string' || item.length > 64 * 1024) return item;
+    try {
+      const decoded: unknown = JSON.parse(item);
+      return accepts(decoded) ? decoded : item;
+    } catch {
+      return item;
+    }
+  };
+  const decodeArrays = (record: Record<string, unknown>, keys: readonly string[]) => {
+    let result = record;
+    for (const key of keys) {
+      const decoded = decode(record[key], Array.isArray);
+      if (decoded !== record[key]) result = { ...result, [key]: decoded };
+    }
+    return result;
+  };
+  if (!isRecord(value)) return value;
+  let output = decodeArrays(value, [
+    'basisRefs',
+    'defaultsUsed',
+    'warnings',
+    'questions',
+    'blockingGaps',
+  ]);
+  if (Array.isArray(output.warnings)) {
+    const warnings = (output.warnings as unknown[]).map((item) =>
+      isRecord(item) ? decodeArrays(item, ['relatedRefs']) : item,
+    );
+    if (warnings.some((item, index) => item !== (output.warnings as unknown[])[index]))
+      output = { ...output, warnings };
+  }
+  const brief = decode(output.contentBrief, isRecord);
+  if (isRecord(brief)) {
+    const decoded = decodeArrays(brief, ['constraints', 'usableClaimIds', 'exclusions']);
+    if (decoded !== output.contentBrief) output = { ...output, contentBrief: decoded };
+  }
+  return output;
+}
+
 export function parseSupervisorContext(value: unknown): SupervisorContext {
   const parsed = SupervisorContextSchema.safeParse(value);
   if (!parsed.success)
@@ -94,7 +138,7 @@ export function buildResearchContext(
   if (!inputs || !context.selectedProject || !context.researchContext.authorizationId)
     throw new SupervisorError('RESEARCH_CONTEXT_REQUIRED', '缺少后端提供的研究执行上下文。');
   if (inputs.mode === 'initial' && results.length)
-    throw new SupervisorError('RESEARCH_CONTEXT_INVALID', '已有研究报告时必须按补充研究范围授权。');
+    throw new SupervisorError('RESEARCH_CONTEXT_INVALID', '已有正文资料时必须按补充研究范围授权。');
   try {
     const request = ResearchRequestSchema.parse(JSON.parse(prompt));
     return validateResearchContext({
@@ -105,7 +149,7 @@ export function buildResearchContext(
       request,
       contentContext: inputs.contentContext,
       referenceMaterials: inputs.referenceMaterials,
-      previousReport: inputs.mode === 'supplement' ? (results.at(-1) ?? null) : null,
+      previousResult: inputs.mode === 'supplement' ? (results.at(-1) ?? null) : null,
       supplementScope: inputs.supplementScope,
       runtimeContext: inputs.runtimeContext,
     });
@@ -162,6 +206,7 @@ export function validateSupervisorOutput(
       SUPERVISOR_GAP_INVALID: ['blockingGaps'],
       SUPERVISOR_EVIDENCE_INSUFFICIENT: ['decision'],
       SUPERVISOR_CLAIM_INVALID: ['contentBrief.usableClaimIds'],
+      SUPERVISOR_EXTRACTION_REQUIRED: ['decision'],
       SUPERVISOR_EXCLUSION_INVALID: ['contentBrief.exclusions', 'warnings.relatedRefs'],
     };
     const referenceFailure =
@@ -173,13 +218,20 @@ export function validateSupervisorOutput(
     ).map((path) => ({ path, code: 'semantic_mismatch' }));
     throw new SupervisorError(
       code,
-      `Supervisor 决定与当前依据、研究报告或缺口不一致；字段：${issues.map((i) => i.path).join(', ')}。`,
+      `Supervisor 决定与当前依据、正文资料或交接阶段不一致；字段：${issues
+        .map((i) => i.path)
+        .join(
+          ', ',
+        )}${error instanceof SupervisorDecisionError && error.detail ? `；实际：${JSON.stringify(error.detail)}` : ''}。`,
       {
         hasStructuredOutput: true,
         outputType: 'object',
         errorType: 'semantic_validation_failed',
         issues,
         ...(referenceFailure ? { referenceFailure } : {}),
+        ...(error instanceof SupervisorDecisionError && error.detail
+          ? { detail: error.detail }
+          : {}),
       },
     );
   }

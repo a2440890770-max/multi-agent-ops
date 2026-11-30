@@ -156,7 +156,7 @@ export function CreateTask() {
           />
         </label>
         <div className="inset">
-          <strong>微博运营账号可稍后绑定</strong>
+          <strong>抖音运营账号可稍后绑定</strong>
           <p>已有团队账号时自动绑定；未配置时可先保存任务。创建不会自动生成或发布内容。</p>
         </div>
         {draft.pending && !submitting && (

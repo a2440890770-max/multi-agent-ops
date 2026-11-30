@@ -104,7 +104,7 @@ const task: TaskDetail = {
   account: {
     id: 'account-1',
     displayName: '测试账号',
-    platform: 'weibo',
+    platform: 'douyin',
     authorizationStatus: 'unconfigured',
     officialPublishAvailable: false,
     platformAccountId: null,

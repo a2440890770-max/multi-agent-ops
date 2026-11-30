@@ -24,6 +24,24 @@ const delegationSchema = z.strictObject({
 });
 const isDelegation = (name: string) => name === 'Agent' || name === 'Task';
 const researchToolSchema = ResearchToolNameSchema;
+/**
+ * Keeps the original failure identity as an operator-only diagnostic code. The message stays
+ * generic on purpose: hook errors can quote provider payloads and must never reach the ledger's
+ * user-visible text (see the "private-api-key-in-provider-response" regression test).
+ */
+function failureCode(error: unknown): string {
+  const name = error instanceof Error ? error.name : typeof error;
+  const detail =
+    error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : '';
+  const code = `${name}${detail ? `_${detail}` : ''}`
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .toLowerCase()
+    .replace(/[^a-z_]+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_|_$/g, '');
+  return (code || 'unexpected_hook_error').slice(0, 64);
+}
+
 const record = (value: unknown): Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -38,6 +56,7 @@ export function createSupervisorPolicy(options: {
   emit: (kind: SupervisorEvent['kind'], detail?: { code?: string; toolUseId?: string }) => void;
   onStructuredTool?: (state: 'requested' | 'allowed' | 'denied') => void;
   onOutputRejected?: (code: string, diagnostic?: StructuredOutputDiagnostic) => void;
+  decodeOutput?: (value: unknown) => unknown;
 }) {
   const { context, research, controller, emit } = options;
   const results = [...options.acceptedResults];
@@ -48,6 +67,7 @@ export function createSupervisorPolicy(options: {
   let childContext: ResearchContext | null = null;
   let outputAttempts = 0;
   let researchOutputAttempts = 0;
+  let researchFollowUpAttempts = 0;
   let formatOnly = false;
 
   function active() {
@@ -59,7 +79,12 @@ export function createSupervisorPolicy(options: {
     failure ??=
       error instanceof SupervisorError
         ? error
-        : new SupervisorError('SUPERVISOR_POLICY_FAILED', 'Supervisor 权限或交接校验失败。');
+        : new SupervisorError('SUPERVISOR_POLICY_FAILED', 'Supervisor 权限或交接校验失败。', {
+            hasStructuredOutput: false,
+            errorType: 'sdk_error',
+            outputType: 'undefined',
+            issues: [{ path: 'policy', code: failureCode(error) }],
+          });
     controller.abort();
     return failure;
   }
@@ -86,7 +111,7 @@ export function createSupervisorPolicy(options: {
             hookSpecificOutput: {
               hookEventName: 'PreToolUse',
               permissionDecision: 'deny',
-              permissionDecisionReason: '报告纠正阶段只允许修改已有报告，不得再调用资料工具。',
+              permissionDecisionReason: '正文清单纠正阶段只允许修改已有清单，不得再调用资料工具。',
             },
           };
         const requestedTool = researchToolSchema.safeParse(input.tool_name);
@@ -161,8 +186,12 @@ export function createSupervisorPolicy(options: {
           options.onOutputRejected?.('RESEARCH_NOT_COMPLETED');
           throw new SupervisorError('RESEARCH_NOT_COMPLETED', '研究尚未完成，不能提交最终决定。');
         }
+        const output = options.decodeOutput
+          ? options.decodeOutput(input.tool_input)
+          : input.tool_input;
+        let accepted;
         try {
-          validateSupervisorOutput(input.tool_input, context, results);
+          accepted = validateSupervisorOutput(output, context, results);
         } catch (error) {
           const rejected =
             error instanceof SupervisorError
@@ -180,7 +209,13 @@ export function createSupervisorPolicy(options: {
           };
         }
         options.onStructuredTool?.('allowed');
-        return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' } };
+        return {
+          hookSpecificOutput: {
+            hookEventName: 'PreToolUse',
+            permissionDecision: 'allow',
+            ...(output !== input.tool_input ? { updatedInput: accepted } : {}),
+          },
+        };
       }
 
       if (!isDelegation(input.tool_name))
@@ -265,13 +300,12 @@ export function createSupervisorPolicy(options: {
   };
 
   const stop: HookCallback = async (input) => {
-    if (input.hook_event_name !== 'SubagentStop' || !research?.validateReport) return {};
+    if (input.hook_event_name !== 'SubagentStop' || !research?.validateOutput) return {};
     try {
       active();
       if (!childContext || input.agent_id !== researchAgentId || researchComplete)
-        throw new SupervisorError('RESEARCH_RESULT_INVALID', '未知研究子会话不能提交报告。');
-      researchOutputAttempts++;
-      await research.validateReport({
+        throw new SupervisorError('RESEARCH_RESULT_INVALID', '未知研究子会话不能提交正文清单。');
+      await research.validateOutput({
         researchContext: childContext,
         output: input.last_assistant_message,
         signal: controller.signal,
@@ -282,13 +316,39 @@ export function createSupervisorPolicy(options: {
         !controller.signal.aborted &&
         childContext &&
         input.agent_id === researchAgentId &&
+        error instanceof SupervisorError &&
+        error.code === 'RESEARCH_FOLLOW_UP_REQUIRED'
+      ) {
+        // Reading search hits is work within this round, not malformed-output correction.
+        if (
+          ++researchFollowUpAttempts <=
+          childContext.runtimeContext.limits.maxFetchCalls +
+            3 * childContext.runtimeContext.limits.maxVideoCalls +
+            1
+        ) {
+          formatOnly = false;
+          return {
+            decision: 'block',
+            reason: `${error.message} 这是同一授权内的线索跟进，继续使用已开放资料工具；不要重新搜索或创建新研究轮次。失败、平台未启用或额度耗尽时保留具体原因。`,
+          };
+        }
+        return { continue: false, stopReason: fail(error).message };
+      }
+      researchOutputAttempts++;
+      if (
+        !controller.signal.aborted &&
+        childContext &&
+        input.agent_id === researchAgentId &&
         researchOutputAttempts < childContext.runtimeContext.limits.maxOutputAttempts
       ) {
         formatOnly = true;
         return {
           decision: 'block',
           reason:
-            '报告未通过结构、证据或版本校验。只根据已有资料纠正为符合研究 Schema 的完整 JSON 报告，保留真实缺口与失败记录；不得调用任何工具或重新研究。',
+            '正文清单未通过结构、材料或版本校验。只纠正为符合 ResearchCollectionOutputSchema 的 JSON 清单；materialIds 可为空占位，由宿主根据真实登记回填，若填写则只能使用真实已有 ID；不得调用任何工具或重新研究。' +
+            (error instanceof SupervisorError && error.code === 'RESEARCH_MANIFEST_INCOMPLETE'
+              ? ` ${error.message}`
+              : ''),
         };
       }
       return { continue: false, stopReason: fail(error).message };
@@ -296,6 +356,27 @@ export function createSupervisorPolicy(options: {
   };
 
   const post: HookCallback = async (input) => {
+    if (
+      input.hook_event_name === 'PostToolUse' &&
+      input.agent_id &&
+      research?.mediaHooks &&
+      input.tool_name.startsWith('mcp__research_media__')
+    ) {
+      try {
+        active();
+        if (input.agent_id !== researchAgentId || researchComplete)
+          throw new Error('未知媒体子会话。');
+        const output = await research.mediaHooks.complete(
+          input.tool_use_id,
+          input.tool_response,
+          controller.signal,
+        );
+        active();
+        return { hookSpecificOutput: { hookEventName: 'PostToolUse', updatedToolOutput: output } };
+      } catch (error) {
+        return { continue: false, stopReason: fail(error).message };
+      }
+    }
     if (
       input.hook_event_name === 'PostToolUse' &&
       input.agent_id &&
@@ -348,7 +429,7 @@ export function createSupervisorPolicy(options: {
       } catch {
         throw new SupervisorError(
           'RESEARCH_RESULT_INVALID',
-          '研究报告与本轮要求、证据或授权不一致。',
+          '正文资料与本轮要求、登记或授权不一致。',
         );
       }
       active();
@@ -396,6 +477,21 @@ export function createSupervisorPolicy(options: {
       !researchComplete &&
       research.definition.tools.includes(input.tool_name as ResearchToolName)
     ) {
+      if (research.mediaHooks && input.tool_name.startsWith('mcp__research_media__')) {
+        try {
+          const output = await research.mediaHooks.failure(input.tool_use_id, controller.signal);
+          active();
+          emit('research_tool_failed', { code: 'MEDIA_TOOL_FAILED', toolUseId: input.tool_use_id });
+          return {
+            hookSpecificOutput: {
+              hookEventName: 'PostToolUseFailure',
+              additionalContext: JSON.stringify(output),
+            },
+          };
+        } catch (error) {
+          return { continue: false, stopReason: fail(error).message };
+        }
+      }
       if (
         research.webTools &&
         (input.tool_name === 'WebSearch' || input.tool_name === 'WebFetch')
@@ -422,7 +518,7 @@ export function createSupervisorPolicy(options: {
         hookSpecificOutput: {
           hookEventName: 'PostToolUseFailure',
           additionalContext:
-            '本次资料工具调用失败。保留真实失败记录；不得假装读取成功。可用已有证据继续形成报告，证据不足时标记缺口；不得自动重开研究。',
+            '本次资料工具调用失败。保留真实失败记录；不得假装读取成功。保留已取得的正文与真实失败记录；不得自动重开研究。',
         },
       };
     }

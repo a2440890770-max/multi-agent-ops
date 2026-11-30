@@ -1,4 +1,17 @@
 import type {
+  PublicationSnapshot,
+  PublicationStatus,
+  Applicability,
+  MemoryContextRef,
+  MemoryVersion,
+  MemoryProvenance,
+  PreferenceSource,
+  PreferenceSuggestion,
+  AgentRole,
+  MemoryPurpose,
+  MemoryType,
+  MemoryStatus,
+  SyncStatus,
   GithubHotList,
   SelectedProject,
   ResearchAcceptedResult,
@@ -8,8 +21,11 @@ import type {
   SupervisorOutput,
   ResearchAuthorizationScope,
   ResearchSubmissionRecord,
-  PublicationSnapshot,
-  PublicationStatus,
+  ContentPlan,
+  ContentContext,
+  ContentAcceptedResult,
+  ReviewContext,
+  ReviewAcceptedResult,
 } from '@multi-agent-ops/shared';
 import { sql } from 'drizzle-orm';
 import type {
@@ -20,6 +36,7 @@ import type {
   ReviewCycle,
   SourceRef,
   VerificationRecord,
+  MemorySyncJob,
 } from '@multi-agent-ops/shared';
 import {
   type PgTableExtraConfigValue,
@@ -136,7 +153,10 @@ export const accounts = pgTable(
   {
     id: uuid('id').primaryKey().defaultRandom(),
     teamId: uuid('team_id').notNull(),
-    platform: varchar('platform', { length: 20 }).$type<'weibo'>().notNull().default('weibo'),
+    platform: varchar('platform', { length: 20 })
+      .$type<'douyin' | 'legacy_weibo'>()
+      .notNull()
+      .default('douyin'),
     platformAccountId: varchar('platform_account_id', { length: 128 }),
     displayName: varchar('display_name', { length: 100 }).notNull(),
     authorizationStatus: varchar('authorization_status', { length: 20 })
@@ -157,12 +177,13 @@ export const accounts = pgTable(
   },
   (t) => [
     unique('accounts_team_id_key').on(t.teamId),
+    unique('accounts_team_account_id_key').on(t.teamId, t.id),
     check('accounts_registration_version_check', sql`${t.registrationVersion} >= 0`),
     check(
       'accounts_manual_registration_check',
-      sql`NOT ${t.manualPublishEnabled} OR (${t.registrationVersion} > 0 AND ${t.platformAccountId} IS NOT NULL AND ${t.platformAccountId} ~ '^[1-9][0-9]{0,19}$' AND ${t.registeredBy} IS NOT NULL AND ${t.registeredAt} IS NOT NULL)`,
+      sql`NOT ${t.manualPublishEnabled} OR (${t.registrationVersion} > 0 AND ${t.platformAccountId} IS NOT NULL AND ${t.platformAccountId} ~ '^[A-Za-z0-9_-]{1,128}$' AND ${t.registeredBy} IS NOT NULL AND ${t.registeredAt} IS NOT NULL)`,
     ),
-    check('accounts_platform_check', sql`${t.platform} = 'weibo'`),
+    check('accounts_platform_check', sql`${t.platform} IN ('douyin','legacy_weibo')`),
     check(
       'accounts_authorization_status_check',
       sql`${t.authorizationStatus} IN ('unconfigured', 'valid', 'expired')`,
@@ -310,6 +331,8 @@ export const tasks = pgTable(
       | 'awaiting_clarification'
       | 'awaiting_selection'
       | 'awaiting_materials'
+      | 'awaiting_analysis'
+      | 'awaiting_research_retry'
       | 'awaiting_content'
       | 'queued'
       | 'running'
@@ -362,7 +385,7 @@ export const tasks = pgTable(
     }),
     check(
       'tasks_approval_status_check',
-      sql`"tasks"."approval_status" IN ('not_requested','pending','approved','invalidated')`,
+      sql`${t.approvalStatus} IN ('not_requested','pending','approved','invalidated')`,
     ),
     foreignKey({
       name: 'tasks_current_review_fk',
@@ -384,7 +407,7 @@ export const tasks = pgTable(
       columns: [t.id, t.currentContentVersionId],
       foreignColumns: [taskContents.taskId, taskContents.id],
     }),
-    check('tasks_work_generation_check', sql`"tasks"."work_generation" >= 0`),
+    check('tasks_work_generation_check', sql`${t.workGeneration} >= 0`),
     foreignKey({
       name: 'tasks_created_by_fkey',
       columns: [t.createdBy],
@@ -402,16 +425,16 @@ export const tasks = pgTable(
       columns: [t.accountId],
       foreignColumns: [accounts.id],
     }).onDelete('restrict'),
-    check('tasks_reference_inputs_check', sql`jsonb_typeof("tasks"."reference_inputs") = 'array'`),
-    check('tasks_lifecycle_check', sql`"tasks"."lifecycle" IN ('open', 'terminated', 'published')`),
+    check('tasks_reference_inputs_check', sql`jsonb_typeof(${t.referenceInputs}) = 'array'`),
+    check('tasks_lifecycle_check', sql`${t.lifecycle} IN ('open', 'terminated', 'published')`),
     check(
       'tasks_termination_record_check',
-      sql`("tasks"."terminated_by" IS NULL AND "tasks"."terminated_at" IS NULL AND "tasks"."termination_reason" IS NULL) OR ("tasks"."lifecycle" = 'terminated' AND "tasks"."terminated_by" IS NOT NULL AND "tasks"."terminated_at" IS NOT NULL AND "tasks"."termination_reason" IS NOT NULL AND length(btrim("tasks"."termination_reason")) > 0)`,
+      sql`(${t.terminatedBy} IS NULL AND ${t.terminatedAt} IS NULL AND ${t.terminationReason} IS NULL) OR (${t.lifecycle} = 'terminated' AND ${t.terminatedBy} IS NOT NULL AND ${t.terminatedAt} IS NOT NULL AND ${t.terminationReason} IS NOT NULL AND length(btrim(${t.terminationReason})) > 0)`,
     ),
-    check('tasks_revision_check', sql`"tasks"."revision" >= 1`),
+    check('tasks_revision_check', sql`${t.revision} >= 1`),
     check(
       'tasks_execution_status_check',
-      sql`"tasks"."execution_status" IN ('awaiting_clarification', 'awaiting_selection', 'awaiting_materials', 'awaiting_content', 'queued', 'running', 'needs_human', 'ready', 'failed', 'cancelled')`,
+      sql`${t.executionStatus} IN ('awaiting_clarification', 'awaiting_selection', 'awaiting_materials', 'awaiting_analysis', 'awaiting_research_retry', 'awaiting_content', 'queued', 'running', 'needs_human', 'ready', 'failed', 'cancelled')`,
     ),
   ],
 );
@@ -425,6 +448,12 @@ export interface MockSnapshot {
   referenceInputs: SourceRef[];
   inputRevision: number;
   stepDelayMs: number;
+}
+export interface AgentSnapshot {
+  executorVersion: 1;
+  mode: 'agent';
+  /** Versioned runtime configuration, never a substitute for research persistence. */
+  configuration: Record<string, unknown>;
 }
 
 export const executionAttempts = pgTable(
@@ -441,6 +470,8 @@ export const executionAttempts = pgTable(
         | 'awaiting_clarification'
         | 'awaiting_selection'
         | 'awaiting_materials'
+        | 'awaiting_analysis'
+        | 'awaiting_research_retry'
         | 'awaiting_content'
         | 'ready'
         | 'failed'
@@ -449,6 +480,7 @@ export const executionAttempts = pgTable(
       .notNull(),
     currentStep: text('current_step'),
     autoRevisionCount: integer('auto_revision_count').notNull().default(0),
+    reviewCycleId: uuid('review_cycle_id'),
     configVersion: integer('config_version').notNull().default(1),
     executorMode: text('executor_mode').$type<'mock' | 'agent'>().notNull().default('mock'),
     simulationScenario: text('simulation_scenario').$type<SimulationScenario>(),
@@ -477,26 +509,45 @@ export const executionAttempts = pgTable(
     executionLimits:
       jsonb('execution_limits').$type<import('./execution-config.js').ExecutionLimits>(),
     activeElapsedMs: integer('active_elapsed_ms').notNull().default(0),
+    retryActiveBaselineMs: integer('retry_active_baseline_ms').notNull().default(0),
     activeSince: time('active_since'),
+    /** Langfuse trace of the first completed step; later steps never overwrite it. */
+    langfuseTraceId: text('langfuse_trace_id'),
+    langfuseTraceUrl: text('langfuse_trace_url'),
+    observabilityState: text('observability_state')
+      .$type<'disabled' | 'pending' | 'exported' | 'spooled' | 'failed'>()
+      .notNull()
+      .default('disabled'),
+    observabilityError: text('observability_error'),
+    observabilityAttemptedAt: time('observability_attempted_at'),
   },
   (t): PgTableExtraConfigValue[] => [
     unique('execution_attempts_task_id_id_key').on(t.taskId, t.id),
+    unique('execution_attempts_review_cycle_key').on(t.reviewCycleId),
+    check(
+      'execution_attempts_cycle_mode_check',
+      sql`${t.reviewCycleId} IS NULL OR ${t.executorMode} = 'agent'`,
+    ),
     unique('execution_attempts_task_no_key').on(t.taskId, t.attemptNo),
     uniqueIndex('execution_attempts_active_task_idx')
       .on(t.taskId)
       .where(
-        sql`${t.status} IN ('queued', 'running', 'awaiting_clarification', 'awaiting_selection', 'awaiting_materials', 'awaiting_content')`,
+        sql`${t.status} IN ('queued', 'running', 'awaiting_clarification', 'awaiting_selection', 'awaiting_materials', 'awaiting_analysis', 'awaiting_research_retry', 'awaiting_content')`,
       ),
     index('execution_attempts_due_idx')
       .on(t.nextRunAt)
       .where(sql`${t.status} IN ('queued', 'running')`),
-    check('execution_attempts_elapsed_check', sql`"execution_attempts"."active_elapsed_ms" >= 0`),
+    check('execution_attempts_elapsed_check', sql`${t.activeElapsedMs} >= 0`),
+    check(
+      'execution_attempts_retry_baseline_check',
+      sql`${t.retryActiveBaselineMs} BETWEEN 0 AND ${t.activeElapsedMs}`,
+    ),
     index('execution_attempts_lease_idx')
       .on(t.leaseExpiresAt)
       .where(sql`${t.status} = 'running'`),
     check(
       'execution_attempts_lease_check',
-      sql`("execution_attempts"."executor_id" IS NULL AND "execution_attempts"."claim_token" IS NULL AND "execution_attempts"."claimed_at" IS NULL AND "execution_attempts"."heartbeat_at" IS NULL AND "execution_attempts"."lease_expires_at" IS NULL) OR ("execution_attempts"."executor_id" IS NOT NULL AND "execution_attempts"."claim_token" IS NOT NULL AND "execution_attempts"."claimed_at" IS NOT NULL AND "execution_attempts"."heartbeat_at" IS NOT NULL AND "execution_attempts"."lease_expires_at" IS NOT NULL AND "execution_attempts"."lease_expires_at" >= "execution_attempts"."heartbeat_at" AND "execution_attempts"."heartbeat_at" >= "execution_attempts"."claimed_at")`,
+      sql`(${t.executorId} IS NULL AND ${t.claimToken} IS NULL AND ${t.claimedAt} IS NULL AND ${t.heartbeatAt} IS NULL AND ${t.leaseExpiresAt} IS NULL) OR (${t.executorId} IS NOT NULL AND ${t.claimToken} IS NOT NULL AND ${t.claimedAt} IS NOT NULL AND ${t.heartbeatAt} IS NOT NULL AND ${t.leaseExpiresAt} IS NOT NULL AND ${t.leaseExpiresAt} >= ${t.heartbeatAt} AND ${t.heartbeatAt} >= ${t.claimedAt})`,
     ),
     foreignKey({
       name: 'execution_attempts_task_fk',
@@ -515,39 +566,36 @@ export const executionAttempts = pgTable(
     }).onDelete('restrict'),
     check(
       'execution_attempts_counts_check',
-      sql`"execution_attempts"."attempt_no" >= 1 AND "execution_attempts"."generation" >= 1 AND "execution_attempts"."config_version" >= 1 AND "execution_attempts"."auto_revision_count" = 0`,
+      sql`${t.attemptNo} >= 1 AND ${t.generation} >= 1 AND ${t.configVersion} >= 1 AND ${t.autoRevisionCount} BETWEEN 0 AND 3 AND (${t.autoRevisionCount} = 0 OR (${t.executorMode} = 'agent' AND ${t.reviewCycleId} IS NOT NULL))`,
     ),
     check(
       'execution_attempts_status_check',
-      sql`"execution_attempts"."status" IN ('queued', 'running', 'awaiting_clarification', 'awaiting_selection', 'awaiting_materials', 'awaiting_content', 'ready', 'failed', 'cancelled')`,
+      sql`${t.status} IN ('queued', 'running', 'awaiting_clarification', 'awaiting_selection', 'awaiting_materials', 'awaiting_analysis', 'awaiting_research_retry', 'awaiting_content', 'ready', 'failed', 'cancelled')`,
     ),
-    check(
-      'execution_attempts_mode_check',
-      sql`"execution_attempts"."executor_mode" IN ('mock','agent')`,
-    ),
+    check('execution_attempts_mode_check', sql`${t.executorMode} IN ('mock','agent')`),
     check(
       'execution_attempts_scenario_check',
-      sql`(("execution_attempts"."executor_mode" = 'mock' AND "execution_attempts"."simulation_scenario" IN ('success', 'failure', 'clarification')) OR ("execution_attempts"."executor_mode" = 'agent' AND "execution_attempts"."simulation_scenario" IS NULL)) IS TRUE`,
+      sql`((${t.executorMode} = 'mock' AND ${t.simulationScenario} IN ('success', 'failure', 'clarification')) OR (${t.executorMode} = 'agent' AND ${t.simulationScenario} IS NULL)) IS TRUE`,
     ),
     check(
       'execution_attempts_cancel_scope_check',
-      sql`"execution_attempts"."cancel_scope" IS NULL OR "execution_attempts"."cancel_scope" IN ('stop_attempt','terminate_task')`,
+      sql`${t.cancelScope} IS NULL OR ${t.cancelScope} IN ('stop_attempt','terminate_task')`,
     ),
     check(
       'execution_attempts_snapshot_check',
-      sql`jsonb_typeof("execution_attempts"."config_snapshot") = 'object' AND jsonb_typeof("execution_attempts"."clarifications") = 'array'`,
+      sql`jsonb_typeof(${t.configSnapshot}) = 'object' AND jsonb_typeof(${t.clarifications}) = 'array'`,
     ),
     check(
       'execution_attempts_agent_snapshot_check',
-      sql`"execution_attempts"."executor_mode" <> 'agent' OR ("execution_attempts"."config_snapshot"->>'mode' = 'agent' AND "execution_attempts"."config_snapshot"->>'executorVersion' = '1' AND jsonb_typeof("execution_attempts"."config_snapshot"->'configuration') = 'object') IS TRUE`,
+      sql`${t.executorMode} <> 'agent' OR (${t.configSnapshot}->>'mode' = 'agent' AND ${t.configSnapshot}->>'executorVersion' = '1' AND jsonb_typeof(${t.configSnapshot}->'configuration') = 'object') IS TRUE`,
     ),
     check(
       'execution_attempts_wait_check',
-      sql`("execution_attempts"."status" NOT IN ('awaiting_selection','awaiting_materials','awaiting_content') OR "execution_attempts"."executor_mode" = 'agent') AND ("execution_attempts"."executor_mode" <> 'agent' OR "execution_attempts"."status" NOT IN ('awaiting_clarification','awaiting_selection','awaiting_materials','awaiting_content') OR ("execution_attempts"."executor_id" IS NULL AND "execution_attempts"."active_since" IS NULL AND "execution_attempts"."next_run_at" IS NULL))`,
+      sql`(${t.status} NOT IN ('awaiting_selection','awaiting_materials','awaiting_analysis','awaiting_research_retry','awaiting_content') OR ${t.executorMode} = 'agent') AND (${t.executorMode} <> 'agent' OR ${t.status} NOT IN ('awaiting_clarification','awaiting_selection','awaiting_materials','awaiting_analysis','awaiting_research_retry','awaiting_content') OR (${t.executorId} IS NULL AND ${t.activeSince} IS NULL AND ${t.nextRunAt} IS NULL))`,
     ),
     check(
       'execution_attempts_finish_check',
-      sql`("execution_attempts"."status" IN ('ready','failed','cancelled')) = ("execution_attempts"."finished_at" IS NOT NULL)`,
+      sql`(${t.status} IN ('ready','failed','cancelled')) = (${t.finishedAt} IS NOT NULL)`,
     ),
   ],
 );
@@ -558,6 +606,11 @@ export const executionSteps = pgTable(
     id: uuid('id').primaryKey().defaultRandom(),
     attemptId: uuid('attempt_id').notNull(),
     ordinal: integer('ordinal').notNull(),
+    usedMemoryRefs: jsonb('used_memory_refs')
+      .$type<import('@multi-agent-ops/shared').MemoryRef[]>()
+      .notNull()
+      .default([]),
+    memoryInvalidatedAt: time('memory_invalidated_at'),
     role: text('role').$type<'supervisor' | 'research' | 'content' | 'review'>().notNull(),
     status: text('status')
       .$type<'queued' | 'running' | 'completed' | 'failed' | 'cancelled'>()
@@ -572,16 +625,52 @@ export const executionSteps = pgTable(
     parentStepId: uuid('parent_step_id'),
     authorizationId: uuid('authorization_id'),
     inputSnapshotId: uuid('input_snapshot_id'),
-    frozenInput: jsonb('frozen_input').$type<SupervisorContext | ResearchContext>(),
-    validatedOutput: jsonb('validated_output').$type<SupervisorOutput | ResearchAcceptedResult>(),
+    reviewCycleId: uuid('review_cycle_id'),
+    contentVersionId: uuid('content_version_id'),
+    revisionRound: integer('revision_round'),
+    frozenInput: jsonb('frozen_input').$type<
+      SupervisorContext | ResearchContext | ReviewContext | ContentContext
+    >(),
+    validatedOutput: jsonb('validated_output').$type<
+      SupervisorOutput | ResearchAcceptedResult | ReviewAcceptedResult | ContentAcceptedResult
+    >(),
     runtimeMetadata: jsonb('runtime_metadata').$type<Record<string, unknown>>(),
     resultId: text('result_id'),
     resultVersion: integer('result_version'),
     parentResultId: text('parent_result_id'),
+    langfuseTraceId: text('langfuse_trace_id'),
+    langfuseTraceUrl: text('langfuse_trace_url'),
+    observabilityState: text('observability_state')
+      .$type<'disabled' | 'pending' | 'exported' | 'spooled' | 'failed'>()
+      .notNull()
+      .default('disabled'),
+    observabilityError: text('observability_error'),
+    observabilityAttemptedAt: time('observability_attempted_at'),
   },
   (t): PgTableExtraConfigValue[] => [
     unique('execution_steps_attempt_id_key').on(t.attemptId, t.id),
+    index('execution_steps_langfuse_trace_idx').on(t.langfuseTraceId),
     unique('execution_steps_attempt_ordinal_key').on(t.attemptId, t.ordinal),
+    uniqueIndex('execution_steps_cycle_round_idx')
+      .on(t.attemptId, t.role, t.revisionRound)
+      .where(sql`${t.reviewCycleId} IS NOT NULL AND ${t.status} NOT IN ('failed','cancelled')`),
+    uniqueIndex('execution_steps_review_result_idx')
+      .on(t.attemptId, sql`(${t.validatedOutput}->>'id')`)
+      .where(sql`${t.role} = 'review' AND ${t.validatedOutput} IS NOT NULL`),
+    foreignKey({
+      name: 'execution_steps_content_fk',
+      columns: [t.contentVersionId],
+      foreignColumns: [taskContents.id],
+    }).onDelete('restrict'),
+    check(
+      'execution_steps_review_binding_check',
+      sql`(
+      (${t.reviewCycleId} IS NULL AND ${t.contentVersionId} IS NULL AND ${t.revisionRound} IS NULL)
+      OR (${t.reviewCycleId} IS NOT NULL AND ${t.revisionRound} IS NOT NULL AND ${t.revisionRound} BETWEEN 0 AND 3
+        AND ${t.authorizationId} IS NULL AND ((${t.role} = 'content' AND ${t.contentVersionId} IS NULL)
+          OR (${t.role} = 'review' AND ${t.contentVersionId} IS NOT NULL)))
+    )`,
+    ),
     unique('execution_steps_input_key').on(t.attemptId, t.id, t.inputSnapshotId),
     unique('execution_steps_authorized_key').on(t.attemptId, t.id, t.authorizationId),
     unique('execution_steps_result_key').on(t.attemptId, t.resultId),
@@ -610,43 +699,370 @@ export const executionSteps = pgTable(
       columns: [t.attemptId],
       foreignColumns: [executionAttempts.id],
     }).onDelete('restrict'),
-    check('execution_steps_ordinal_check', sql`"execution_steps"."ordinal" >= 0`),
+    check('execution_steps_ordinal_check', sql`${t.ordinal} >= 0`),
     check(
       'execution_steps_parent_check',
-      sql`"execution_steps"."parent_step_id" IS NULL OR "execution_steps"."parent_step_id" <> "execution_steps"."id"`,
+      sql`${t.parentStepId} IS NULL OR ${t.parentStepId} <> ${t.id}`,
     ),
     check(
       'execution_steps_input_check',
-      sql`("execution_steps"."input_snapshot_id" IS NULL AND "execution_steps"."frozen_input" IS NULL) OR ("execution_steps"."input_snapshot_id" IS NOT NULL AND (jsonb_typeof("execution_steps"."frozen_input") = 'object' AND "execution_steps"."frozen_input"->'execution'->>'attemptId' = "execution_steps"."attempt_id"::text AND "execution_steps"."frozen_input"->'execution'->>'stepId' = "execution_steps"."id"::text AND "execution_steps"."frozen_input"->'execution'->>'inputSnapshotId' = "execution_steps"."input_snapshot_id"::text) IS TRUE)`,
+      sql`(${t.inputSnapshotId} IS NULL AND ${t.frozenInput} IS NULL) OR (${t.inputSnapshotId} IS NOT NULL AND (jsonb_typeof(${t.frozenInput}) = 'object' AND ${t.frozenInput}->'execution'->>'attemptId' = ${t.attemptId}::text AND ${t.frozenInput}->'execution'->>'stepId' = ${t.id}::text AND ${t.frozenInput}->'execution'->>'inputSnapshotId' = ${t.inputSnapshotId}::text) IS TRUE)`,
     ),
     check(
       'execution_steps_output_check',
-      sql`"execution_steps"."validated_output" IS NULL OR ("execution_steps"."status" = 'completed' AND "execution_steps"."frozen_input" IS NOT NULL AND jsonb_typeof("execution_steps"."validated_output") = 'object')`,
+      sql`${t.validatedOutput} IS NULL OR (${t.status} = 'completed' AND ${t.frozenInput} IS NOT NULL AND jsonb_typeof(${t.validatedOutput}) = 'object')`,
     ),
     check(
       'execution_steps_metadata_check',
-      sql`"execution_steps"."runtime_metadata" IS NULL OR jsonb_typeof("execution_steps"."runtime_metadata") = 'object'`,
+      sql`${t.runtimeMetadata} IS NULL OR jsonb_typeof(${t.runtimeMetadata}) = 'object'`,
     ),
     check(
       'execution_steps_result_check',
-      sql`("execution_steps"."result_id" IS NULL AND "execution_steps"."result_version" IS NULL AND "execution_steps"."parent_result_id" IS NULL AND ("execution_steps"."role" <> 'research' OR "execution_steps"."validated_output" IS NULL)) OR ("execution_steps"."role" = 'research' AND "execution_steps"."authorization_id" IS NOT NULL AND "execution_steps"."result_id" IS NOT NULL AND "execution_steps"."result_version" >= 1 AND (("execution_steps"."result_version" = 1 AND "execution_steps"."parent_result_id" IS NULL) OR ("execution_steps"."result_version" > 1 AND "execution_steps"."parent_result_id" IS NOT NULL AND "execution_steps"."parent_result_id" <> "execution_steps"."result_id")) AND ("execution_steps"."validated_output"->>'id' = "execution_steps"."result_id" AND ("execution_steps"."validated_output"->>'version')::integer = "execution_steps"."result_version" AND "execution_steps"."validated_output"->>'parentResultId' IS NOT DISTINCT FROM "execution_steps"."parent_result_id" AND "execution_steps"."validated_output"->'execution'->>'attemptId' = "execution_steps"."attempt_id"::text AND "execution_steps"."validated_output"->'execution'->>'stepId' = "execution_steps"."id"::text AND "execution_steps"."validated_output"->'execution'->>'inputSnapshotId' = "execution_steps"."input_snapshot_id"::text AND "execution_steps"."validated_output"->>'authorizationId' = "execution_steps"."authorization_id"::text) IS TRUE) IS TRUE`,
+      sql`(${t.resultId} IS NULL AND ${t.resultVersion} IS NULL AND ${t.parentResultId} IS NULL AND (${t.role} <> 'research' OR ${t.validatedOutput} IS NULL)) OR (${t.role} = 'research' AND ${t.authorizationId} IS NOT NULL AND ${t.resultId} IS NOT NULL AND ${t.resultVersion} >= 1 AND ((${t.resultVersion} = 1 AND ${t.parentResultId} IS NULL) OR (${t.resultVersion} > 1 AND ${t.parentResultId} IS NOT NULL AND ${t.parentResultId} <> ${t.resultId})) AND (${t.validatedOutput}->>'id' = ${t.resultId} AND (${t.validatedOutput}->>'version')::integer = ${t.resultVersion} AND ${t.validatedOutput}->>'parentResultId' IS NOT DISTINCT FROM ${t.parentResultId} AND ${t.validatedOutput}->'execution'->>'attemptId' = ${t.attemptId}::text AND ${t.validatedOutput}->'execution'->>'stepId' = ${t.id}::text AND ${t.validatedOutput}->'execution'->>'inputSnapshotId' = ${t.inputSnapshotId}::text AND ${t.validatedOutput}->>'authorizationId' = ${t.authorizationId}::text) IS TRUE) IS TRUE`,
     ),
     check(
       'execution_steps_role_check',
-      sql`"execution_steps"."role" IN ('supervisor','research','content','review')`,
+      sql`${t.role} IN ('supervisor','research','content','review')`,
     ),
     check(
       'execution_steps_status_check',
-      sql`"execution_steps"."status" IN ('queued','running','completed','failed','cancelled')`,
+      sql`${t.status} IN ('queued','running','completed','failed','cancelled')`,
     ),
-    check(
-      'execution_steps_retry_check',
-      sql`"execution_steps"."retry_count" >= 0 AND "execution_steps"."retry_count" <= 10`,
-    ),
-    check('execution_steps_duration_check', sql`"execution_steps"."duration_ms" >= 0`),
+    check('execution_steps_retry_check', sql`${t.retryCount} >= 0 AND ${t.retryCount} <= 10`),
+    check('execution_steps_duration_check', sql`${t.durationMs} >= 0`),
     check(
       'execution_steps_frozen_time_check',
-      sql`"execution_steps"."frozen_input" IS NULL OR ((("execution_steps"."status" IN ('queued','running')) = ("execution_steps"."finished_at" IS NULL)) AND ("execution_steps"."status" <> 'running' OR "execution_steps"."started_at" IS NOT NULL) AND ("execution_steps"."status" <> 'completed' OR "execution_steps"."started_at" IS NOT NULL) AND ("execution_steps"."started_at" IS NULL OR "execution_steps"."finished_at" IS NULL OR "execution_steps"."finished_at" >= "execution_steps"."started_at"))`,
+      sql`${t.frozenInput} IS NULL OR (((${t.status} IN ('queued','running')) = (${t.finishedAt} IS NULL)) AND (${t.status} <> 'running' OR ${t.startedAt} IS NOT NULL) AND (${t.status} <> 'completed' OR ${t.startedAt} IS NOT NULL) AND (${t.startedAt} IS NULL OR ${t.finishedAt} IS NULL OR ${t.finishedAt} >= ${t.startedAt}))`,
+    ),
+  ],
+);
+
+/** One acquisition per attempt; a later attempt can still use the task's original selection. */
+export const githubHotSnapshots = pgTable(
+  'github_hot_snapshots',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    taskId: uuid('task_id').notNull(),
+    attemptId: uuid('attempt_id').notNull(),
+    provider: text('provider').$type<'xxapi'>().notNull(),
+    snapshot: jsonb('snapshot')
+      .$type<{
+        list: GithubHotList;
+        rawResponse: unknown;
+        parserVersion: string;
+      }>()
+      .notNull(),
+    fetchedAt: time('fetched_at').notNull(),
+  },
+  (t): PgTableExtraConfigValue[] => [
+    unique('github_hot_snapshots_task_id_key').on(t.taskId, t.id),
+    unique('github_hot_snapshots_scope_id_key').on(t.taskId, t.attemptId, t.id),
+    unique('github_hot_snapshots_attempt_key').on(t.taskId, t.attemptId),
+    foreignKey({
+      name: 'github_hot_snapshots_attempt_fk',
+      columns: [t.taskId, t.attemptId],
+      foreignColumns: [executionAttempts.taskId, executionAttempts.id],
+    }).onDelete('restrict'),
+    check('github_hot_snapshots_provider_check', sql`${t.provider} = 'xxapi'`),
+    check(
+      'github_hot_snapshots_snapshot_check',
+      sql`(jsonb_typeof(${t.snapshot}) = 'object' AND jsonb_typeof(${t.snapshot}->'list') = 'object' AND ${t.snapshot}->'list'->>'id' = ${t.id}::text AND ${t.snapshot}->'list'->>'provider' = ${t.provider} AND (${t.snapshot}->'list'->>'fetchedAt')::timestamptz = ${t.fetchedAt} AND jsonb_typeof(${t.snapshot}->'list'->'items') = 'array' AND length(btrim(${t.snapshot}->>'parserVersion')) > 0 AND ${t.snapshot} ? 'rawResponse') IS TRUE`,
+    ),
+  ],
+);
+
+/** Immutable task-wide selection; attemptId records where the choice was originally made. */
+export const projectSelections = pgTable(
+  'project_selections',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    taskId: uuid('task_id').notNull(),
+    attemptId: uuid('attempt_id').notNull(),
+    hotListSnapshotId: uuid('hot_list_snapshot_id').notNull(),
+    candidateId: text('candidate_id').notNull(),
+    project: jsonb('project').$type<SelectedProject>().notNull(),
+    selectedBy: uuid('selected_by')
+      .notNull()
+      .references(() => members.id),
+    selectedAt: time('selected_at').notNull().defaultNow(),
+  },
+  (t): PgTableExtraConfigValue[] => [
+    unique('project_selections_task_key').on(t.taskId),
+    unique('project_selections_task_id_key').on(t.taskId, t.id),
+    foreignKey({
+      name: 'project_selections_attempt_fk',
+      columns: [t.taskId, t.attemptId],
+      foreignColumns: [executionAttempts.taskId, executionAttempts.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'project_selections_snapshot_fk',
+      columns: [t.taskId, t.attemptId, t.hotListSnapshotId],
+      foreignColumns: [
+        githubHotSnapshots.taskId,
+        githubHotSnapshots.attemptId,
+        githubHotSnapshots.id,
+      ],
+    }).onDelete('restrict'),
+    check(
+      'project_selections_project_check',
+      sql`(length(btrim(${t.candidateId})) > 0 AND jsonb_typeof(${t.project}) = 'object' AND ${t.project}->>'selectionId' = ${t.id}::text AND ${t.project}->>'candidateId' = ${t.candidateId} AND ${t.project}->>'hotListSnapshotId' = ${t.hotListSnapshotId}::text) IS TRUE`,
+    ),
+  ],
+);
+
+export const researchAuthorizations = pgTable(
+  'research_authorizations',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    taskId: uuid('task_id').notNull(),
+    attemptId: uuid('attempt_id').notNull(),
+    selectionId: uuid('selection_id').notNull(),
+    mode: text('mode').$type<'initial' | 'supplement'>().notNull(),
+    scope: jsonb('scope').$type<ResearchAuthorizationScope | Record<string, unknown>>().notNull(),
+    baseResultId: text('base_result_id'),
+    authorizedBy: uuid('authorized_by')
+      .notNull()
+      .references(() => members.id),
+    authorizedAt: time('authorized_at').notNull().defaultNow(),
+    consumedAt: time('consumed_at'),
+    consumedByStepId: uuid('consumed_by_step_id'),
+  },
+  (t): PgTableExtraConfigValue[] => [
+    unique('research_authorizations_attempt_id_key').on(t.attemptId, t.id),
+    unique('research_authorizations_scope_key').on(t.taskId, t.attemptId, t.id),
+    unique('research_authorizations_step_key').on(t.consumedByStepId),
+    uniqueIndex('research_authorizations_initial_idx')
+      .on(t.attemptId)
+      .where(sql`${t.mode} = 'initial'`),
+    uniqueIndex('research_authorizations_pending_idx')
+      .on(t.attemptId)
+      .where(sql`${t.consumedAt} IS NULL`),
+    foreignKey({
+      name: 'research_authorizations_attempt_fk',
+      columns: [t.taskId, t.attemptId],
+      foreignColumns: [executionAttempts.taskId, executionAttempts.id],
+    }).onDelete('restrict'),
+    // Deliberately task-scoped: a new attempt reuses the original immutable selection.
+    foreignKey({
+      name: 'research_authorizations_selection_fk',
+      columns: [t.taskId, t.selectionId],
+      foreignColumns: [projectSelections.taskId, projectSelections.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'research_authorizations_base_result_fk',
+      columns: [t.attemptId, t.baseResultId],
+      foreignColumns: [executionSteps.attemptId, executionSteps.resultId],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'research_authorizations_consumed_step_fk',
+      columns: [t.attemptId, t.consumedByStepId, t.id],
+      foreignColumns: [executionSteps.attemptId, executionSteps.id, executionSteps.authorizationId],
+    }).onDelete('restrict'),
+    check('research_authorizations_mode_check', sql`${t.mode} IN ('initial','supplement')`),
+    check('research_authorizations_scope_check', sql`jsonb_typeof(${t.scope}) = 'object'`),
+    check(
+      'research_authorizations_base_check',
+      sql`(${t.mode} = 'initial' AND ${t.baseResultId} IS NULL) OR (${t.mode} = 'supplement' AND ${t.baseResultId} IS NOT NULL)`,
+    ),
+    check(
+      'research_authorizations_consumption_check',
+      sql`(${t.consumedAt} IS NULL AND ${t.consumedByStepId} IS NULL) OR (${t.consumedAt} IS NOT NULL AND ${t.consumedByStepId} IS NOT NULL AND ${t.consumedAt} >= ${t.authorizedAt})`,
+    ),
+  ],
+);
+
+/** User submissions exist before a Research run and never mutate its old registry. */
+export const researchSubmissions = pgTable(
+  'research_submissions',
+  {
+    id: uuid('id').primaryKey(),
+    taskId: uuid('task_id').notNull(),
+    attemptId: uuid('attempt_id').notNull(),
+    authorizationId: uuid('authorization_id').notNull(),
+    baseResultId: text('base_result_id').notNull(),
+    questionIds: jsonb('question_ids').$type<string[]>().notNull(),
+    gapIds: jsonb('gap_ids').$type<string[]>().notNull(),
+    officialSiteGrants: jsonb('official_site_grants')
+      .$type<{ origin: string; pathPrefix: string }[]>()
+      .notNull(),
+    submittedBy: uuid('submitted_by')
+      .notNull()
+      .references(() => members.id),
+    submittedAt: time('submitted_at').notNull(),
+  },
+  (t) => [
+    unique('research_submissions_scope_id_key').on(t.taskId, t.attemptId, t.id),
+    unique('research_submissions_authorization_key').on(t.authorizationId),
+    foreignKey({
+      name: 'research_submissions_authorization_fk',
+      columns: [t.taskId, t.attemptId, t.authorizationId],
+      foreignColumns: [
+        researchAuthorizations.taskId,
+        researchAuthorizations.attemptId,
+        researchAuthorizations.id,
+      ],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'research_submissions_result_fk',
+      columns: [t.attemptId, t.baseResultId],
+      foreignColumns: [executionSteps.attemptId, executionSteps.resultId],
+    }).onDelete('restrict'),
+    check(
+      'research_submissions_arrays_check',
+      sql`jsonb_typeof(${t.questionIds}) = 'array' AND jsonb_array_length(${t.questionIds}) > 0 AND jsonb_typeof(${t.gapIds}) = 'array' AND jsonb_typeof(${t.officialSiteGrants}) = 'array'`,
+    ),
+    index('research_submissions_task_idx').on(t.taskId, t.submittedAt),
+  ],
+);
+
+export const researchSubmissionMaterials = pgTable(
+  'research_submission_materials',
+  {
+    id: uuid('id').primaryKey(),
+    taskId: uuid('task_id').notNull(),
+    attemptId: uuid('attempt_id').notNull(),
+    submissionId: uuid('submission_id').notNull(),
+    clientRef: text('client_ref'),
+    sourceId: text('source_id').notNull(),
+    materialId: text('material_id'),
+    materialVersion: integer('material_version'),
+    lineageRootMaterialId: text('lineage_root_material_id'),
+    contentSha256: text('content_sha256'),
+    record: jsonb('record').$type<ResearchSubmissionRecord>().notNull(),
+    confirmedBy: uuid('confirmed_by').references(() => members.id),
+    confirmedAt: time('confirmed_at'),
+  },
+  (t) => [
+    foreignKey({
+      name: 'research_submission_materials_submission_fk',
+      columns: [t.taskId, t.attemptId, t.submissionId],
+      foreignColumns: [
+        researchSubmissions.taskId,
+        researchSubmissions.attemptId,
+        researchSubmissions.id,
+      ],
+    }).onDelete('restrict'),
+    unique('research_submission_materials_snapshot_key').on(t.taskId, t.materialId),
+    unique('research_submission_materials_lineage_key').on(
+      t.taskId,
+      t.lineageRootMaterialId,
+      t.materialVersion,
+    ),
+    unique('research_submission_materials_client_key').on(t.submissionId, t.clientRef),
+    check(
+      'research_submission_materials_record_check',
+      sql`(jsonb_typeof(${t.record}) = 'object' AND ${t.record}->'source'->>'id' = ${t.sourceId} AND ${t.record}->'source'->>'nature' = 'user_provided') IS TRUE`,
+    ),
+    check(
+      'research_submission_materials_shape_check',
+      sql`((
+      ${t.materialId} IS NULL AND ${t.materialVersion} IS NULL AND ${t.lineageRootMaterialId} IS NULL AND ${t.contentSha256} IS NULL AND ${t.confirmedBy} IS NULL AND ${t.confirmedAt} IS NULL AND ${t.record}->'material' = 'null'::jsonb AND length(${t.record}->'source'->>'url') > 0
+    ) OR (
+      ${t.materialId} IS NOT NULL AND ${t.materialVersion} >= 1 AND ${t.lineageRootMaterialId} IS NOT NULL AND ${t.contentSha256} ~ '^[a-f0-9]{64}$' AND
+      ${t.record}->'material'->>'id' = ${t.materialId} AND (${t.record}->'material'->>'version')::integer = ${t.materialVersion} AND ${t.record}->'material'->>'sourceId' = ${t.sourceId} AND ${t.record}->'material'->>'kind' = 'pasted_text' AND length(btrim(${t.record}->'material'->>'content')) > 0 AND
+      ${t.contentSha256} = encode(sha256(convert_to(${t.record}->'material'->>'content','UTF8')),'hex') AND ${t.record}->>'contentSha256' = ${t.contentSha256} AND ${t.record}->>'lineageRootMaterialId' = ${t.lineageRootMaterialId}
+    )) IS TRUE`,
+    ),
+    check(
+      'research_submission_materials_confirmation_check',
+      sql`((
+      ${t.confirmedBy} IS NULL AND ${t.confirmedAt} IS NULL AND (${t.record}->'material' = 'null'::jsonb OR ${t.record}->'material'->'firstHandConfirmation' = 'null'::jsonb)
+    ) OR (
+      ${t.confirmedBy} IS NOT NULL AND ${t.confirmedAt} IS NOT NULL AND ${t.materialId} IS NOT NULL AND ${t.record}->'material'->'firstHandConfirmation'->>'userId' = ${t.confirmedBy}::text AND (${t.record}->'material'->'firstHandConfirmation'->>'confirmedAt')::timestamptz = ${t.confirmedAt} AND (${t.record}->'material'->'firstHandConfirmation'->>'materialVersion')::integer = ${t.materialVersion}
+    )) IS TRUE`,
+    ),
+  ],
+);
+
+/** The full web registry stays JSONB; material/source IDs remain opaque, not UUID foreign keys. */
+export const researchRegistries = pgTable(
+  'research_registries',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    taskId: uuid('task_id').notNull(),
+    attemptId: uuid('attempt_id').notNull(),
+    authorizationId: uuid('authorization_id').notNull(),
+    stepId: uuid('step_id').notNull(),
+    inputSnapshotId: uuid('input_snapshot_id').notNull(),
+    snapshot: jsonb('snapshot').$type<ResearchWebSnapshot>().notNull(),
+    registryRevision: integer('registry_revision').notNull().default(0),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t): PgTableExtraConfigValue[] => [
+    unique('research_registries_authorization_key').on(t.authorizationId),
+    foreignKey({
+      name: 'research_registries_authorization_fk',
+      columns: [t.taskId, t.attemptId, t.authorizationId],
+      foreignColumns: [
+        researchAuthorizations.taskId,
+        researchAuthorizations.attemptId,
+        researchAuthorizations.id,
+      ],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'research_registries_step_fk',
+      columns: [t.attemptId, t.stepId, t.authorizationId],
+      foreignColumns: [executionSteps.attemptId, executionSteps.id, executionSteps.authorizationId],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'research_registries_input_fk',
+      columns: [t.attemptId, t.stepId, t.inputSnapshotId],
+      foreignColumns: [executionSteps.attemptId, executionSteps.id, executionSteps.inputSnapshotId],
+    }).onDelete('restrict'),
+    check(
+      'research_registries_snapshot_check',
+      sql`(jsonb_typeof(${t.snapshot}) = 'object' AND ${t.snapshot}->>'schemaVersion' = '1.0' AND ${t.snapshot}->'execution'->>'taskId' = ${t.taskId}::text AND ${t.snapshot}->'execution'->>'attemptId' = ${t.attemptId}::text AND ${t.snapshot}->'execution'->>'stepId' = ${t.stepId}::text AND ${t.snapshot}->'execution'->>'inputSnapshotId' = ${t.inputSnapshotId}::text AND ${t.snapshot}->>'authorizationId' = ${t.authorizationId}::text AND jsonb_typeof(${t.snapshot}->'sources') = 'array' AND jsonb_typeof(${t.snapshot}->'materials') = 'array' AND jsonb_typeof(${t.snapshot}->'calls') = 'array') IS TRUE`,
+    ),
+    check('research_registries_time_check', sql`${t.updatedAt} >= ${t.createdAt}`),
+    check('research_registries_revision_check', sql`${t.registryRevision} >= 0`),
+  ],
+);
+
+export const researchAssets = pgTable(
+  'research_assets',
+  {
+    // Existing tools return opaque video_/audio_/transcript_/frame_ IDs, not bare UUIDs.
+    id: text('id').primaryKey(),
+    taskId: uuid('task_id').notNull(),
+    attemptId: uuid('attempt_id').notNull(),
+    authorizationId: uuid('authorization_id').notNull(),
+    sourceId: text('source_id').notNull(),
+    parentAssetId: text('parent_asset_id'),
+    kind: text('kind').$type<'video' | 'audio' | 'transcript' | 'frame'>().notNull(),
+    storageKey: text('storage_key').notNull(),
+    sha256: text('sha256').notNull(),
+    metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull(),
+    createdAt: createdAt(),
+  },
+  (t): PgTableExtraConfigValue[] => [
+    unique('research_assets_scope_id_key').on(t.attemptId, t.authorizationId, t.sourceId, t.id),
+    unique('research_assets_storage_key').on(t.storageKey),
+    index('research_assets_source_idx').on(t.authorizationId, t.sourceId),
+    foreignKey({
+      name: 'research_assets_authorization_fk',
+      columns: [t.taskId, t.attemptId, t.authorizationId],
+      foreignColumns: [
+        researchAuthorizations.taskId,
+        researchAuthorizations.attemptId,
+        researchAuthorizations.id,
+      ],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'research_assets_parent_fk',
+      columns: [t.attemptId, t.authorizationId, t.sourceId, t.parentAssetId],
+      foreignColumns: [t.attemptId, t.authorizationId, t.sourceId, t.id],
+    }).onDelete('restrict'),
+    check('research_assets_kind_check', sql`${t.kind} IN ('video','audio','transcript','frame')`),
+    check(
+      'research_assets_identity_check',
+      sql`length(btrim(${t.id})) > 0 AND length(btrim(${t.sourceId})) > 0 AND (${t.parentAssetId} IS NULL OR ${t.parentAssetId} <> ${t.id})`,
+    ),
+    check('research_assets_hash_check', sql`${t.sha256} ~ '^[a-f0-9]{64}$'`),
+    check('research_assets_metadata_check', sql`jsonb_typeof(${t.metadata}) = 'object'`),
+    check(
+      'research_assets_storage_check',
+      sql`length(btrim(${t.storageKey})) > 0 AND ${t.storageKey} !~ '^/' AND ${t.storageKey} !~ '(^|/)\\.\\.(/|$)' AND position(chr(92) in ${t.storageKey}) = 0`,
     ),
   ],
 );
@@ -689,18 +1105,64 @@ export const taskContents = pgTable(
     id: uuid('id').primaryKey().defaultRandom(),
     taskId: uuid('task_id').notNull(),
     originAttemptId: uuid('origin_attempt_id'),
+    usedMemoryRefs: jsonb('used_memory_refs')
+      .$type<import('@multi-agent-ops/shared').MemoryRef[]>()
+      .notNull()
+      .default([]),
+    memoryInvalidatedAt: time('memory_invalidated_at'),
     parentVersionId: uuid('parent_version_id'),
     sourceKind: text('source_kind').$type<'agent' | 'manual'>().notNull().default('agent'),
     versionNo: integer('version_no').notNull(),
     body: text('body').notNull(),
     contentHash: text('content_hash').notNull(),
+    plan: jsonb('plan').$type<ContentPlan>(),
+    planHash: text('plan_hash'),
+    selectionId: uuid('selection_id'),
+    researchResultId: text('research_result_id'),
+    contentStepId: uuid('content_step_id'),
+    revisionRound: integer('revision_round'),
     createdBy: uuid('created_by').notNull(),
     createdAt: createdAt(),
   },
   (t): PgTableExtraConfigValue[] => [
     unique('task_contents_task_id_id_key').on(t.taskId, t.id),
     unique('task_contents_task_version_key').on(t.taskId, t.versionNo),
-    unique('task_contents_attempt_key').on(t.originAttemptId),
+    uniqueIndex('task_contents_legacy_attempt_idx')
+      .on(t.originAttemptId)
+      .where(sql`${t.plan} IS NULL`),
+    uniqueIndex('task_contents_attempt_round_idx')
+      .on(t.originAttemptId, t.revisionRound)
+      .where(sql`${t.sourceKind} = 'agent' AND ${t.plan} IS NOT NULL`),
+    unique('task_contents_step_key').on(t.contentStepId),
+    foreignKey({
+      name: 'task_contents_selection_fk',
+      columns: [t.taskId, t.selectionId],
+      foreignColumns: [projectSelections.taskId, projectSelections.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'task_contents_research_fk',
+      columns: [t.originAttemptId, t.researchResultId],
+      foreignColumns: [executionSteps.attemptId, executionSteps.resultId],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'task_contents_step_fk',
+      columns: [t.originAttemptId, t.contentStepId],
+      foreignColumns: [executionSteps.attemptId, executionSteps.id],
+    }).onDelete('restrict'),
+    check(
+      'task_contents_plan_check',
+      sql`((
+      ${t.plan} IS NULL AND ${t.planHash} IS NULL AND ${t.selectionId} IS NULL AND ${t.researchResultId} IS NULL
+        AND ${t.contentStepId} IS NULL AND ${t.revisionRound} IS NULL
+    ) OR (
+      ${t.plan} IS NOT NULL AND jsonb_typeof(${t.plan}) = 'object' AND ${t.plan}->>'schemaVersion' = '1.0'
+      AND ${t.plan}->>'body' = ${t.body} AND ${t.planHash} IS NOT NULL
+      AND ${t.planHash} = encode(sha256(convert_to(${t.plan}::text,'UTF8')),'hex')
+      AND ${t.originAttemptId} IS NOT NULL AND ${t.selectionId} IS NOT NULL AND ${t.researchResultId} IS NOT NULL
+      AND ((${t.sourceKind} = 'agent' AND ${t.contentStepId} IS NOT NULL AND ${t.revisionRound} IS NOT NULL AND ${t.revisionRound} BETWEEN 0 AND 3)
+        OR (${t.sourceKind} = 'manual' AND ${t.contentStepId} IS NULL AND ${t.revisionRound} IS NULL))
+    )) IS TRUE`,
+    ),
     check(
       'task_contents_source_check',
       sql`${t.sourceKind} IN ('agent','manual') AND (${t.sourceKind} <> 'agent' OR ${t.originAttemptId} IS NOT NULL)`,
@@ -742,9 +1204,38 @@ export const taskReviews = pgTable(
     contentVersionId: uuid('content_version_id').notNull(),
     configVersion: integer('config_version').notNull(),
     data: jsonb('data').$type<ReviewCycle>().notNull(),
+    attemptId: uuid('attempt_id'),
+    initialContentVersionId: uuid('initial_content_version_id'),
+    finalStepId: uuid('final_step_id'),
   },
   (t) => [
     unique('task_reviews_task_id_key').on(t.taskId, t.id),
+    foreignKey({
+      name: 'task_reviews_attempt_fk',
+      columns: [t.taskId, t.attemptId],
+      foreignColumns: [executionAttempts.taskId, executionAttempts.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'task_reviews_initial_content_fk',
+      columns: [t.taskId, t.initialContentVersionId],
+      foreignColumns: [taskContents.taskId, taskContents.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'task_reviews_final_step_fk',
+      columns: [t.attemptId, t.finalStepId],
+      foreignColumns: [executionSteps.attemptId, executionSteps.id],
+    }).onDelete('restrict'),
+    check(
+      'task_reviews_execution_check',
+      sql`((
+      ${t.attemptId} IS NULL AND ${t.initialContentVersionId} IS NULL AND ${t.finalStepId} IS NULL
+    ) OR (
+      ${t.attemptId} IS NOT NULL AND ${t.initialContentVersionId} IS NOT NULL AND ${t.finalStepId} IS NOT NULL
+      AND ${t.data}->>'attemptId' = ${t.attemptId}::text AND ${t.data}->>'inputVersionId' = ${t.initialContentVersionId}::text
+      AND ${t.data}->>'trigger' = 'initial_generation' AND ${t.data}->>'status' IN ('completed','failed','cancelled')
+      AND ${t.data}->>'finishedAt' IS NOT NULL AND jsonb_typeof(${t.data}->'records') = 'array'
+    )) IS TRUE`,
+    ),
     foreignKey({
       name: 'task_reviews_content_fk',
       columns: [t.taskId, t.contentVersionId],
@@ -871,7 +1362,7 @@ export const publicationOperations = pgTable(
     ),
     check(
       'publication_operations_snapshot_check',
-      sql`(${t.snapshot}->'content'->>'id' = ${t.contentVersionId}::text AND ${t.snapshot}->'content'->>'taskId' = ${t.taskId}::text AND ${t.snapshot}->'content'->>'contentHash' = ${t.contentHash} AND ${t.contentHash} = encode(sha256(convert_to(${t.snapshot}->'content'->>'body','UTF8')),'hex') AND ${t.snapshot}->'account'->>'id' = ${t.accountId}::text AND ${t.snapshot}->'account'->>'platformAccountId' ~ '^[1-9][0-9]{0,19}$' AND ${t.snapshot}->'approval'->>'id' = ${t.approvalId}::text AND ${t.snapshot}->'approval'->>'contentVersionId' = ${t.contentVersionId}::text AND ${t.snapshot}->'approval'->>'accountId' = ${t.accountId}::text AND ${t.snapshot}->'approval'->>'contentHash' = ${t.contentHash} AND (${t.snapshot}->>'configVersion')::integer = ${t.configVersion}) IS TRUE`,
+      sql`(${t.snapshot}->'content'->>'id' = ${t.contentVersionId}::text AND ${t.snapshot}->'content'->>'taskId' = ${t.taskId}::text AND ${t.snapshot}->'content'->>'contentHash' = ${t.contentHash} AND ${t.contentHash} = encode(sha256(convert_to(${t.snapshot}->'content'->>'body','UTF8')),'hex') AND ${t.snapshot}->'account'->>'id' = ${t.accountId}::text AND ${t.snapshot}->'account'->>'platformAccountId' ~ '^[A-Za-z0-9_-]{1,128}$' AND ${t.snapshot}->'approval'->>'id' = ${t.approvalId}::text AND ${t.snapshot}->'approval'->>'contentVersionId' = ${t.contentVersionId}::text AND ${t.snapshot}->'approval'->>'accountId' = ${t.accountId}::text AND ${t.snapshot}->'approval'->>'contentHash' = ${t.contentHash} AND (${t.snapshot}->>'configVersion')::integer = ${t.configVersion}) IS TRUE`,
     ),
   ],
 );
@@ -884,7 +1375,9 @@ export const publicationDispatches = pgTable(
     previousDispatchId: uuid('previous_dispatch_id'),
     reason: text('reason'),
     approvalId: uuid('approval_id').notNull(),
-    channel: text('channel').$type<'manual' | 'official_api' | 'simulation'>().notNull(),
+    channel: text('channel')
+      .$type<'manual' | 'official_api' | 'simulation' | 'browser'>()
+      .notNull(),
     status: text('status').$type<PublicationStatus>().notNull(),
     startedBy: uuid('started_by')
       .notNull()
@@ -920,7 +1413,7 @@ export const publicationDispatches = pgTable(
     check('publication_dispatches_number_check', sql`${t.dispatchNo} >= 1`),
     check(
       'publication_dispatches_channel_check',
-      sql`${t.channel} IN ('manual','official_api','simulation')`,
+      sql`${t.channel} IN ('manual','official_api','simulation','browser')`,
     ),
     check(
       'publication_dispatches_status_check',
@@ -959,7 +1452,7 @@ export const publicationVerifications = pgTable(
     ),
     check(
       'publication_verifications_confirmation_check',
-      sql`(${t.data}->>'conclusion' <> 'published' OR ((${t.data}->>'manualConfirmed')::boolean AND ${t.data}->>'observedBody' IS NOT NULL AND ${t.data}->>'observedAccountUid' IS NOT NULL AND ${t.data}->>'url' IS NOT NULL)) IS TRUE AND (${t.data}->>'conclusion' <> 'not_published' OR ((${t.data}->>'manualConfirmed')::boolean AND (${t.data}->>'previousDispatchFenced')::boolean)) IS TRUE`,
+      sql`(${t.data}->>'conclusion' <> 'published' OR ((${t.data}->>'manualConfirmed')::boolean AND ${t.data}->>'observedBody' IS NOT NULL AND ${t.data}->>'observedAccountId' IS NOT NULL AND ${t.data}->>'url' IS NOT NULL)) IS TRUE AND (${t.data}->>'conclusion' <> 'not_published' OR ((${t.data}->>'manualConfirmed')::boolean AND (${t.data}->>'previousDispatchFenced')::boolean)) IS TRUE`,
     ),
   ],
 );
@@ -1037,6 +1530,7 @@ export const executionCalls = pgTable(
   },
   (t): PgTableExtraConfigValue[] => [
     unique('execution_calls_scope_id_key').on(t.taskId, t.attemptId, t.id),
+    unique('execution_calls_step_id_key').on(t.attemptId, t.stepId, t.id),
     unique('execution_calls_sdk_tool_key').on(t.attemptId, t.sdkSessionId, t.sdkToolUseId),
     foreignKey({
       name: 'execution_calls_parent_fk',
@@ -1064,11 +1558,11 @@ export const executionCalls = pgTable(
     }).onDelete('restrict'),
     check(
       'execution_calls_parent_check',
-      sql`"task_execution_calls"."parent_call_id" IS NULL OR "task_execution_calls"."parent_call_id" <> "task_execution_calls"."id"`,
+      sql`${t.parentCallId} IS NULL OR ${t.parentCallId} <> ${t.id}`,
     ),
     check(
       'execution_calls_sdk_check',
-      sql`("task_execution_calls"."sdk_tool_use_id" IS NULL OR ("task_execution_calls"."sdk_session_id" IS NOT NULL AND "task_execution_calls"."tool_name" IS NOT NULL)) AND ("task_execution_calls"."tool_name" IS NULL OR length(btrim("task_execution_calls"."tool_name")) > 0) AND ("task_execution_calls"."sdk_session_id" IS NULL OR length(btrim("task_execution_calls"."sdk_session_id")) > 0) AND ("task_execution_calls"."sdk_tool_use_id" IS NULL OR length(btrim("task_execution_calls"."sdk_tool_use_id")) > 0)`,
+      sql`(${t.sdkToolUseId} IS NULL OR (${t.sdkSessionId} IS NOT NULL AND ${t.toolName} IS NOT NULL)) AND (${t.toolName} IS NULL OR length(btrim(${t.toolName})) > 0) AND (${t.sdkSessionId} IS NULL OR length(btrim(${t.sdkSessionId})) > 0) AND (${t.sdkToolUseId} IS NULL OR length(btrim(${t.sdkToolUseId})) > 0)`,
     ),
     foreignKey({
       name: 'execution_calls_step_fk',
@@ -1087,370 +1581,505 @@ export const executionCalls = pgTable(
     index('execution_calls_task_idx').on(t.taskId, t.startedAt),
     check(
       'execution_calls_counts_check',
-      sql`"task_execution_calls"."call_no" >= 1 AND "task_execution_calls"."retry_no" >= 0 AND "task_execution_calls"."reserved_tokens" >= 0 AND "task_execution_calls"."reserved_cost_micros_cny" >= 0 AND "task_execution_calls"."charged_tokens" >= 0 AND "task_execution_calls"."charged_cost_micros_cny" >= 0`,
+      sql`${t.callNo} >= 1 AND ${t.retryNo} >= 0 AND ${t.reservedTokens} >= 0 AND ${t.reservedCostMicrosCny} >= 0 AND ${t.chargedTokens} >= 0 AND ${t.chargedCostMicrosCny} >= 0`,
     ),
     check(
       'execution_calls_kind_check',
-      sql`"task_execution_calls"."kind" IN ('simulation','model','search','readonly')`,
+      sql`${t.kind} IN ('simulation','model','search','readonly')`,
     ),
     check(
       'execution_calls_status_check',
-      sql`"task_execution_calls"."status" IN ('running','succeeded','failed','timed_out','interrupted')`,
+      sql`${t.status} IN ('running','succeeded','failed','timed_out','interrupted')`,
     ),
     check(
       'execution_calls_time_check',
-      sql`"task_execution_calls"."deadline_at" > "task_execution_calls"."started_at" AND ("task_execution_calls"."status" = 'running') = ("task_execution_calls"."finished_at" IS NULL)`,
+      sql`${t.deadlineAt} > ${t.startedAt} AND (${t.status} = 'running') = (${t.finishedAt} IS NULL)`,
     ),
   ],
 );
 
-export const researchAssets = pgTable(
-  'research_assets',
-  {
-    // Existing tools return opaque video_/audio_/transcript_/frame_ IDs, not bare UUIDs.
-    id: text('id').primaryKey(),
-    taskId: uuid('task_id').notNull(),
-    attemptId: uuid('attempt_id').notNull(),
-    authorizationId: uuid('authorization_id').notNull(),
-    sourceId: text('source_id').notNull(),
-    parentAssetId: text('parent_asset_id'),
-    kind: text('kind').$type<'video' | 'audio' | 'transcript' | 'frame'>().notNull(),
-    storageKey: text('storage_key').notNull(),
-    sha256: text('sha256').notNull(),
-    metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull(),
-    createdAt: createdAt(),
-  },
-  (t): PgTableExtraConfigValue[] => [
-    unique('research_assets_scope_id_key').on(t.attemptId, t.authorizationId, t.sourceId, t.id),
-    unique('research_assets_storage_key').on(t.storageKey),
-    index('research_assets_source_idx').on(t.authorizationId, t.sourceId),
-    foreignKey({
-      name: 'research_assets_authorization_fk',
-      columns: [t.taskId, t.attemptId, t.authorizationId],
-      foreignColumns: [
-        researchAuthorizations.taskId,
-        researchAuthorizations.attemptId,
-        researchAuthorizations.id,
-      ],
-    }).onDelete('restrict'),
-    foreignKey({
-      name: 'research_assets_parent_fk',
-      columns: [t.attemptId, t.authorizationId, t.sourceId, t.parentAssetId],
-      foreignColumns: [t.attemptId, t.authorizationId, t.sourceId, t.id],
-    }).onDelete('restrict'),
-    check(
-      'research_assets_kind_check',
-      sql`"research_assets"."kind" IN ('video','audio','transcript','frame')`,
-    ),
-    check(
-      'research_assets_identity_check',
-      sql`length(btrim("research_assets"."id")) > 0 AND length(btrim("research_assets"."source_id")) > 0 AND ("research_assets"."parent_asset_id" IS NULL OR "research_assets"."parent_asset_id" <> "research_assets"."id")`,
-    ),
-    check('research_assets_hash_check', sql`"research_assets"."sha256" ~ '^[a-f0-9]{64}$'`),
-    check(
-      'research_assets_metadata_check',
-      sql`jsonb_typeof("research_assets"."metadata") = 'object'`,
-    ),
-    check(
-      'research_assets_storage_check',
-      sql`length(btrim("research_assets"."storage_key")) > 0 AND "research_assets"."storage_key" !~ '^/' AND "research_assets"."storage_key" !~ '(^|/)\\.\\.(/|$)' AND position(chr(92) in "research_assets"."storage_key") = 0`,
-    ),
-  ],
-);
-
-export const researchRegistries = pgTable(
-  'research_registries',
+export const memoryRecords = pgTable(
+  'memory_records',
   {
     id: uuid('id').primaryKey().defaultRandom(),
-    taskId: uuid('task_id').notNull(),
-    attemptId: uuid('attempt_id').notNull(),
-    authorizationId: uuid('authorization_id').notNull(),
-    stepId: uuid('step_id').notNull(),
-    inputSnapshotId: uuid('input_snapshot_id').notNull(),
-    snapshot: jsonb('snapshot').$type<ResearchWebSnapshot>().notNull(),
-    registryRevision: integer('registry_revision').notNull().default(0),
+    teamId: uuid('team_id').notNull(),
+    accountId: uuid('account_id').notNull(),
+    platform: text('platform').$type<'douyin'>().notNull(),
+    type: text('type').$type<MemoryType>().notNull(),
+    currentVersion: integer('current_version').notNull().default(1),
+    status: text('status').$type<MemoryStatus>().notNull().default('active'),
+    body: text('body'),
+    bodyHash: text('body_hash'),
+    provenance: jsonb('provenance')
+      .$type<MemoryProvenance>()
+      .notNull()
+      .default({ extractionId: null, sources: [], citations: [], evidence: [] }),
+    applicability: jsonb('applicability').$type<Applicability>().notNull(),
+    scope: text('scope').notNull(),
+    sourceTaskId: uuid('source_task_id'),
+    sourceVersionId: text('source_version_id'),
+    sourceEventKey: text('source_event_key'),
+    sourceReflectionId: uuid('source_reflection_id'),
+    sourceCandidateId: uuid('source_candidate_id'),
+    sourceCandidateVersion: integer('source_candidate_version'),
+    evidenceRefs: jsonb('evidence_refs').$type<SourceRef[]>().notNull().default([]),
+    uncertainties: jsonb('uncertainties').$type<string[]>().notNull().default([]),
+    confirmedBy: uuid('confirmed_by').references(() => members.id),
+    confirmedAt: time('confirmed_at'),
+    confirmationReason: text('confirmation_reason'),
+    confirmedVersion: integer('confirmed_version'),
+    deletedAt: time('deleted_at'),
+    deletedBy: uuid('deleted_by').references(() => members.id),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t): PgTableExtraConfigValue[] => [
-    unique('research_registries_authorization_key').on(t.authorizationId),
+    unique('memory_records_team_id_key').on(t.teamId, t.id),
+    unique('memory_records_source_event_key').on(t.teamId, t.sourceEventKey),
+    uniqueIndex('memory_records_candidate_confirmation_key')
+      .on(t.sourceCandidateId, t.sourceCandidateVersion)
+      .where(sql`${t.type} = 'confirmed_experience' AND ${t.sourceCandidateId} IS NOT NULL`),
+    index('memory_records_account_status_idx').on(t.teamId, t.accountId, t.status, t.type),
+    foreignKey({ name: 'memory_records_team_fk', columns: [t.teamId], foreignColumns: [teams.id] }),
     foreignKey({
-      name: 'research_registries_authorization_fk',
-      columns: [t.taskId, t.attemptId, t.authorizationId],
-      foreignColumns: [
-        researchAuthorizations.taskId,
-        researchAuthorizations.attemptId,
-        researchAuthorizations.id,
-      ],
-    }).onDelete('restrict'),
+      name: 'memory_records_account_fk',
+      columns: [t.teamId, t.accountId],
+      foreignColumns: [accounts.teamId, accounts.id],
+    }),
     foreignKey({
-      name: 'research_registries_step_fk',
-      columns: [t.attemptId, t.stepId, t.authorizationId],
-      foreignColumns: [executionSteps.attemptId, executionSteps.id, executionSteps.authorizationId],
-    }).onDelete('restrict'),
+      name: 'memory_records_task_fk',
+      columns: [t.sourceTaskId],
+      foreignColumns: [tasks.id],
+    }),
+    check('memory_records_version_check', sql`${t.currentVersion} >= 1`),
+    check(
+      'memory_records_type_check',
+      sql`${t.type} IN ('account_preference','task_fact','candidate','confirmed_experience')`,
+    ),
+    check('memory_records_status_check', sql`${t.status} IN ('active','disabled','deleted')`),
+    check('memory_records_platform_check', sql`${t.platform} = 'douyin'`),
+    check(
+      'memory_records_hash_check',
+      sql`${t.bodyHash} IS NULL OR ${t.bodyHash} ~ '^[a-f0-9]{64}$'`,
+    ),
+    check(
+      'memory_records_applicability_check',
+      sql`jsonb_typeof(${t.applicability}) = 'object' AND ${t.applicability}->>'accountId' = ${t.accountId}::text AND ${t.applicability}->>'platform' = ${t.platform} AND jsonb_typeof(${t.applicability}->'roles') = 'array' AND jsonb_typeof(${t.applicability}->'purposes') = 'array'`,
+    ),
+    check(
+      'memory_records_confirmation_check',
+      sql`(${t.confirmedBy} IS NULL AND ${t.confirmedAt} IS NULL AND ${t.confirmationReason} IS NULL AND ${t.confirmedVersion} IS NULL) OR (${t.confirmedBy} IS NOT NULL AND ${t.confirmedAt} IS NOT NULL AND length(btrim(${t.confirmationReason})) > 0 AND ${t.confirmedVersion} IS NOT NULL AND ${t.confirmedVersion} <= ${t.currentVersion})`,
+    ),
+    check(
+      'memory_records_deleted_check',
+      sql`(${t.status} = 'deleted' AND ${t.deletedAt} IS NOT NULL AND ${t.body} IS NULL) OR (${t.status} <> 'deleted' AND ${t.deletedAt} IS NULL AND ${t.body} IS NOT NULL)`,
+    ),
+    check(
+      'memory_records_confirmed_version_check',
+      sql`${t.type} <> 'confirmed_experience' OR ${t.status} <> 'active' OR ${t.confirmedVersion} = ${t.currentVersion}`,
+    ),
+  ],
+);
+
+export const memoryVersions = pgTable(
+  'memory_versions',
+  {
+    memoryId: uuid('memory_id').notNull(),
+    version: integer('version').notNull(),
+    body: text('body'),
+    bodyHash: text('body_hash'),
+    provenance: jsonb('provenance')
+      .$type<MemoryProvenance>()
+      .notNull()
+      .default({ extractionId: null, sources: [], citations: [], evidence: [] }),
+    applicability: jsonb('applicability').$type<Applicability>().notNull(),
+    evidenceRefs: jsonb('evidence_refs').$type<SourceRef[]>().notNull().default([]),
+    uncertainties: jsonb('uncertainties').$type<string[]>().notNull().default([]),
+    confirmation: jsonb('confirmation').$type<MemoryVersion['confirmation']>(),
+    changedBy: uuid('changed_by').references(() => members.id),
+    changeReason: text('change_reason').notNull(),
+    createdAt: createdAt(),
+  },
+  (t): PgTableExtraConfigValue[] => [
+    unique('memory_versions_pk').on(t.memoryId, t.version),
     foreignKey({
-      name: 'research_registries_input_fk',
+      name: 'memory_versions_memory_fk',
+      columns: [t.memoryId],
+      foreignColumns: [memoryRecords.id],
+    }),
+    check('memory_versions_version_check', sql`${t.version} >= 1`),
+    check(
+      'memory_versions_body_hash_check',
+      sql`(${t.body} IS NULL AND ${t.bodyHash} IS NULL) OR (${t.body} IS NOT NULL AND ${t.bodyHash} ~ '^[a-f0-9]{64}$')`,
+    ),
+    check(
+      'memory_versions_confirmation_check',
+      sql`${t.confirmation} IS NULL OR (jsonb_typeof(${t.confirmation}) = 'object' AND length(btrim(${t.confirmation}->>'reason')) > 0 AND ${t.confirmation}->>'actorId' IS NOT NULL AND ${t.confirmation}->>'at' IS NOT NULL)`,
+    ),
+  ],
+);
+
+export const preferenceExtractions = pgTable(
+  'memory_preference_extractions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    teamId: uuid('team_id')
+      .notNull()
+      .references(() => teams.id),
+    taskId: uuid('task_id')
+      .notNull()
+      .references(() => tasks.id),
+    sourceHash: text('source_hash').notNull(),
+    sources: jsonb('sources').$type<PreferenceSource[]>().notNull(),
+    status: text('status')
+      .$type<'pending' | 'running' | 'succeeded' | 'failed'>()
+      .notNull()
+      .default('pending'),
+    suggestions: jsonb('suggestions').$type<(PreferenceSuggestion | null)[]>(),
+    attemptCount: integer('attempt_count').notNull().default(0),
+    leaseToken: uuid('lease_token'),
+    leaseExpiresAt: time('lease_expires_at'),
+    nextRunAt: time('next_run_at').notNull().defaultNow(),
+    error: text('error'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('memory_preference_extractions_source_key').on(t.taskId, t.sourceHash),
+    index('memory_preference_extractions_due_idx').on(t.status, t.nextRunAt),
+    check(
+      'memory_preference_extractions_status_check',
+      sql`${t.status} IN ('pending','running','succeeded','failed')`,
+    ),
+    check('memory_preference_extractions_hash_check', sql`${t.sourceHash} ~ '^[a-f0-9]{64}$'`),
+    check('memory_preference_extractions_count_check', sql`${t.attemptCount} >= 0`),
+    check(
+      'memory_preference_extractions_lease_check',
+      sql`(${t.status} = 'running') = (${t.leaseToken} IS NOT NULL AND ${t.leaseExpiresAt} IS NOT NULL)`,
+    ),
+  ],
+);
+
+export const memorySyncJobs = pgTable(
+  'memory_sync_jobs',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    teamId: uuid('team_id').notNull(),
+    memoryId: uuid('memory_id').notNull(),
+    targetVersion: integer('target_version').notNull(),
+    action: text('action').$type<MemorySyncJob['action']>().notNull(),
+    status: text('status').$type<SyncStatus>().notNull().default('pending'),
+    attemptCount: integer('attempt_count').notNull().default(0),
+    nextRunAt: time('next_run_at').notNull().defaultNow(),
+    leaseOwner: text('lease_owner'),
+    attemptLimit: integer('attempt_limit').notNull().default(4),
+    leaseToken: uuid('lease_token'),
+    leaseExpiresAt: time('lease_expires_at'),
+    targetScopes: jsonb('target_scopes').$type<string[]>().notNull().default([]),
+    lastError: jsonb('last_error').$type<Failure>(),
+    createdAt: createdAt(),
+    finishedAt: time('finished_at'),
+  },
+  (t): PgTableExtraConfigValue[] => [
+    unique('memory_sync_jobs_memory_version_action_key').on(t.memoryId, t.targetVersion, t.action),
+    index('memory_sync_jobs_due_idx')
+      .on(t.nextRunAt)
+      .where(sql`${t.status} IN ('pending','running')`),
+    foreignKey({
+      name: 'memory_sync_jobs_team_fk',
+      columns: [t.teamId],
+      foreignColumns: [teams.id],
+    }),
+    foreignKey({
+      name: 'memory_sync_jobs_memory_fk',
+      columns: [t.teamId, t.memoryId],
+      foreignColumns: [memoryRecords.teamId, memoryRecords.id],
+    }),
+    check(
+      'memory_sync_jobs_action_check',
+      sql`${t.action} IN ('upsert','disable','delete','cleanup')`,
+    ),
+    check(
+      'memory_sync_jobs_status_check',
+      sql`${t.status} IN ('pending','running','succeeded','failed')`,
+    ),
+    check(
+      'memory_sync_jobs_lease_check',
+      sql`(${t.status} = 'running') = (${t.leaseOwner} IS NOT NULL AND ${t.leaseToken} IS NOT NULL AND ${t.leaseExpiresAt} IS NOT NULL)`,
+    ),
+    check(
+      'memory_sync_jobs_finish_check',
+      sql`(${t.status} IN ('succeeded','failed')) = (${t.finishedAt} IS NOT NULL)`,
+    ),
+    check('memory_sync_jobs_count_check', sql`${t.targetVersion} >= 1 AND ${t.attemptCount} >= 0`),
+  ],
+);
+
+export const memoryIndexEntries = pgTable(
+  'memory_index_entries',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    teamId: uuid('team_id').notNull(),
+    memoryId: uuid('memory_id').notNull(),
+    version: integer('version').notNull(),
+    collection: text('collection').notNull(),
+    providerId: text('provider_id').notNull(),
+    jobId: uuid('job_id').notNull(),
+    contentHash: text('content_hash').notNull(),
+    lifecycle: text('lifecycle')
+      .$type<'active' | 'stale' | 'cleanup_pending' | 'deleted'>()
+      .notNull(),
+    cleanupError: jsonb('cleanup_error').$type<Failure>(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t): PgTableExtraConfigValue[] => [
+    unique('memory_index_entries_provider_key').on(t.collection, t.providerId),
+    index('memory_index_entries_memory_idx').on(t.teamId, t.memoryId, t.version),
+    foreignKey({
+      name: 'memory_index_entries_memory_fk',
+      columns: [t.teamId, t.memoryId],
+      foreignColumns: [memoryRecords.teamId, memoryRecords.id],
+    }),
+    foreignKey({
+      name: 'memory_index_entries_version_fk',
+      columns: [t.memoryId, t.version],
+      foreignColumns: [memoryVersions.memoryId, memoryVersions.version],
+    }),
+    foreignKey({
+      name: 'memory_index_entries_job_fk',
+      columns: [t.jobId],
+      foreignColumns: [memorySyncJobs.id],
+    }),
+    check('memory_index_entries_version_check', sql`${t.version} >= 1`),
+    check('memory_index_entries_hash_check', sql`${t.contentHash} ~ '^[a-f0-9]{64}$'`),
+    check(
+      'memory_index_entries_lifecycle_check',
+      sql`${t.lifecycle} IN ('active','stale','cleanup_pending','deleted')`,
+    ),
+  ],
+);
+
+export const memoryContextRefs = pgTable(
+  'memory_context_refs',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    callId: uuid('call_id'),
+    deliveryId: uuid('delivery_id'),
+    stepId: uuid('step_id').notNull(),
+    attemptId: uuid('attempt_id').notNull(),
+    inputSnapshotId: uuid('input_snapshot_id').notNull(),
+    memoryId: uuid('memory_id').notNull(),
+    memoryVersion: integer('memory_version').notNull(),
+    role: text('role').$type<AgentRole>().notNull(),
+    purpose: text('purpose').$type<Exclude<MemoryPurpose, 'management'>>().notNull(),
+    disposition: text('disposition').$type<MemoryContextRef['disposition']>().notNull(),
+    reason: text('reason'),
+    policyVersion: integer('policy_version').notNull(),
+    createdAt: createdAt(),
+  },
+  (t): PgTableExtraConfigValue[] => [
+    unique('memory_context_refs_pk').on(
+      t.stepId,
+      t.inputSnapshotId,
+      t.memoryId,
+      t.memoryVersion,
+      t.disposition,
+      t.deliveryId,
+    ),
+    foreignKey({
+      name: 'memory_context_refs_call_fk',
+      columns: [t.attemptId, t.stepId, t.callId],
+      foreignColumns: [executionCalls.attemptId, executionCalls.stepId, executionCalls.id],
+    }),
+    foreignKey({
+      name: 'memory_context_refs_step_fk',
+      columns: [t.attemptId, t.stepId],
+      foreignColumns: [executionSteps.attemptId, executionSteps.id],
+    }),
+    foreignKey({
+      name: 'memory_context_refs_input_fk',
       columns: [t.attemptId, t.stepId, t.inputSnapshotId],
       foreignColumns: [executionSteps.attemptId, executionSteps.id, executionSteps.inputSnapshotId],
-    }).onDelete('restrict'),
+    }),
+    foreignKey({
+      name: 'memory_context_refs_version_fk',
+      columns: [t.memoryId, t.memoryVersion],
+      foreignColumns: [memoryVersions.memoryId, memoryVersions.version],
+    }),
     check(
-      'research_registries_snapshot_check',
-      sql`(jsonb_typeof("research_registries"."snapshot") = 'object' AND "research_registries"."snapshot"->>'schemaVersion' = '1.0' AND "research_registries"."snapshot"->'execution'->>'taskId' = "research_registries"."task_id"::text AND "research_registries"."snapshot"->'execution'->>'attemptId' = "research_registries"."attempt_id"::text AND "research_registries"."snapshot"->'execution'->>'stepId' = "research_registries"."step_id"::text AND "research_registries"."snapshot"->'execution'->>'inputSnapshotId' = "research_registries"."input_snapshot_id"::text AND "research_registries"."snapshot"->>'authorizationId' = "research_registries"."authorization_id"::text AND jsonb_typeof("research_registries"."snapshot"->'sources') = 'array' AND jsonb_typeof("research_registries"."snapshot"->'materials') = 'array' AND jsonb_typeof("research_registries"."snapshot"->'calls') = 'array') IS TRUE`,
+      'memory_context_refs_role_check',
+      sql`${t.role} IN ('supervisor','research','content','review')`,
     ),
     check(
-      'research_registries_time_check',
-      sql`"research_registries"."updated_at" >= "research_registries"."created_at"`,
+      'memory_context_refs_purpose_check',
+      sql`${t.purpose} IN ('creation','reflection','experiment')`,
     ),
     check(
-      'research_registries_revision_check',
-      sql`"research_registries"."registry_revision" >= 0`,
+      'memory_context_refs_disposition_check',
+      sql`${t.disposition} IN ('provided','trimmed','invalidated')`,
     ),
+    check('memory_context_refs_policy_check', sql`${t.policyVersion} >= 1`),
   ],
 );
 
-export const researchSubmissionMaterials = pgTable(
-  'research_submission_materials',
+export const memoryReexecutionRequests = pgTable(
+  'memory_reexecution_requests',
   {
-    id: uuid('id').primaryKey(),
+    id: uuid('id').primaryKey().defaultRandom(),
     taskId: uuid('task_id').notNull(),
     attemptId: uuid('attempt_id').notNull(),
-    submissionId: uuid('submission_id').notNull(),
-    clientRef: text('client_ref'),
-    sourceId: text('source_id').notNull(),
-    materialId: text('material_id'),
-    materialVersion: integer('material_version'),
-    lineageRootMaterialId: text('lineage_root_material_id'),
-    contentSha256: text('content_sha256'),
-    record: jsonb('record').$type<ResearchSubmissionRecord>().notNull(),
-    confirmedBy: uuid('confirmed_by').references(() => members.id),
-    confirmedAt: time('confirmed_at'),
+    status: text('status').$type<'pending_runtime'>().notNull().default('pending_runtime'),
+    restartRole: text('restart_role').$type<'content' | 'review'>().notNull(),
+    memoryRefs: jsonb('memory_refs')
+      .$type<import('@multi-agent-ops/shared').MemoryRef[]>()
+      .notNull(),
+    requestedAt: time('requested_at').notNull().defaultNow(),
+    updatedAt: time('updated_at').notNull().defaultNow(),
+  },
+  (t): PgTableExtraConfigValue[] => [
+    unique('memory_reexecution_attempt_key').on(t.attemptId),
+    foreignKey({
+      name: 'memory_reexecution_attempt_fk',
+      columns: [t.taskId, t.attemptId],
+      foreignColumns: [executionAttempts.taskId, executionAttempts.id],
+    }),
+    check('memory_reexecution_status_check', sql`${t.status} = 'pending_runtime'`),
+    check('memory_reexecution_role_check', sql`${t.restartRole} IN ('content','review')`),
+    check('memory_reexecution_refs_check', sql`jsonb_typeof(${t.memoryRefs}) = 'array'`),
+  ],
+);
+
+/** Browser publication originals and confirmations are append-only. */
+export const publicationAssets = pgTable(
+  'publication_assets',
+  {
+    id: uuid('id').primaryKey(),
+    teamId: uuid('team_id')
+      .notNull()
+      .references(() => teams.id),
+    taskId: uuid('task_id')
+      .notNull()
+      .references(() => tasks.id),
+    contentVersionId: uuid('content_version_id'),
+    storageKey: text('storage_key').notNull().unique(),
+    metadata: jsonb('metadata')
+      .$type<import('@multi-agent-ops/shared').PublicationAsset>()
+      .notNull(),
+    createdBy: uuid('created_by')
+      .notNull()
+      .references(() => members.id),
+    createdAt: createdAt(),
   },
   (t) => [
     foreignKey({
-      name: 'research_submission_materials_submission_fk',
-      columns: [t.taskId, t.attemptId, t.submissionId],
-      foreignColumns: [
-        researchSubmissions.taskId,
-        researchSubmissions.attemptId,
-        researchSubmissions.id,
-      ],
-    }).onDelete('restrict'),
-    unique('research_submission_materials_snapshot_key').on(t.taskId, t.materialId),
-    unique('research_submission_materials_lineage_key').on(
-      t.taskId,
-      t.lineageRootMaterialId,
-      t.materialVersion,
-    ),
-    unique('research_submission_materials_client_key').on(t.submissionId, t.clientRef),
-    check(
-      'research_submission_materials_record_check',
-      sql`(jsonb_typeof("research_submission_materials"."record") = 'object' AND "research_submission_materials"."record"->'source'->>'id' = "research_submission_materials"."source_id" AND "research_submission_materials"."record"->'source'->>'nature' = 'user_provided') IS TRUE`,
-    ),
-    check(
-      'research_submission_materials_shape_check',
-      sql`((
-      "research_submission_materials"."material_id" IS NULL AND "research_submission_materials"."material_version" IS NULL AND "research_submission_materials"."lineage_root_material_id" IS NULL AND "research_submission_materials"."content_sha256" IS NULL AND "research_submission_materials"."confirmed_by" IS NULL AND "research_submission_materials"."confirmed_at" IS NULL AND "research_submission_materials"."record"->'material' = 'null'::jsonb AND length("research_submission_materials"."record"->'source'->>'url') > 0
-    ) OR (
-      "research_submission_materials"."material_id" IS NOT NULL AND "research_submission_materials"."material_version" >= 1 AND "research_submission_materials"."lineage_root_material_id" IS NOT NULL AND "research_submission_materials"."content_sha256" ~ '^[a-f0-9]{64}$' AND
-      "research_submission_materials"."record"->'material'->>'id' = "research_submission_materials"."material_id" AND ("research_submission_materials"."record"->'material'->>'version')::integer = "research_submission_materials"."material_version" AND "research_submission_materials"."record"->'material'->>'sourceId' = "research_submission_materials"."source_id" AND "research_submission_materials"."record"->'material'->>'kind' = 'pasted_text' AND length(btrim("research_submission_materials"."record"->'material'->>'content')) > 0 AND
-      "research_submission_materials"."content_sha256" = encode(sha256(convert_to("research_submission_materials"."record"->'material'->>'content','UTF8')),'hex') AND "research_submission_materials"."record"->>'contentSha256' = "research_submission_materials"."content_sha256" AND "research_submission_materials"."record"->>'lineageRootMaterialId' = "research_submission_materials"."lineage_root_material_id"
-    )) IS TRUE`,
-    ),
-    check(
-      'research_submission_materials_confirmation_check',
-      sql`((
-      "research_submission_materials"."confirmed_by" IS NULL AND "research_submission_materials"."confirmed_at" IS NULL AND ("research_submission_materials"."record"->'material' = 'null'::jsonb OR "research_submission_materials"."record"->'material'->'firstHandConfirmation' = 'null'::jsonb)
-    ) OR (
-      "research_submission_materials"."confirmed_by" IS NOT NULL AND "research_submission_materials"."confirmed_at" IS NOT NULL AND "research_submission_materials"."material_id" IS NOT NULL AND "research_submission_materials"."record"->'material'->'firstHandConfirmation'->>'userId' = "research_submission_materials"."confirmed_by"::text AND ("research_submission_materials"."record"->'material'->'firstHandConfirmation'->>'confirmedAt')::timestamptz = "research_submission_materials"."confirmed_at" AND ("research_submission_materials"."record"->'material'->'firstHandConfirmation'->>'materialVersion')::integer = "research_submission_materials"."material_version"
-    )) IS TRUE`,
-    ),
+      columns: [t.taskId, t.contentVersionId],
+      foreignColumns: [taskContents.taskId, taskContents.id],
+    }),
+    unique('publication_assets_scope_key').on(t.taskId, t.contentVersionId, t.id),
   ],
 );
-
-export const researchSubmissions = pgTable(
-  'research_submissions',
+export const publicationAssetSets = pgTable(
+  'publication_asset_sets',
   {
-    id: uuid('id').primaryKey(),
-    taskId: uuid('task_id').notNull(),
-    attemptId: uuid('attempt_id').notNull(),
-    authorizationId: uuid('authorization_id').notNull(),
-    baseResultId: text('base_result_id').notNull(),
-    questionIds: jsonb('question_ids').$type<string[]>().notNull(),
-    gapIds: jsonb('gap_ids').$type<string[]>().notNull(),
-    officialSiteGrants: jsonb('official_site_grants')
-      .$type<{ origin: string; pathPrefix: string }[]>()
-      .notNull(),
-    submittedBy: uuid('submitted_by')
+    contentVersionId: uuid('content_version_id')
+      .primaryKey()
+      .references(() => taskContents.id),
+    taskId: uuid('task_id')
       .notNull()
-      .references(() => members.id),
-    submittedAt: time('submitted_at').notNull(),
+      .references(() => tasks.id),
+    revision: integer('revision').notNull(),
+    assetIds: jsonb('asset_ids').$type<string[]>().notNull(),
+  },
+  (t) => [check('publication_asset_set_revision_check', sql`${t.revision}>0`)],
+);
+/** Ordered task materials can exist before any content version. */
+export const publicationTaskAssetSets = pgTable(
+  'publication_task_asset_sets',
+  {
+    taskId: uuid('task_id')
+      .primaryKey()
+      .references(() => tasks.id),
+    revision: integer('revision').notNull(),
+    assetIds: jsonb('asset_ids').$type<string[]>().notNull(),
+  },
+  (t) => [check('publication_task_asset_revision_check', sql`${t.revision}>0`)],
+);
+export const publicationPreviews = pgTable('publication_previews', {
+  id: uuid('id').primaryKey(),
+  teamId: uuid('team_id')
+    .notNull()
+    .references(() => teams.id),
+  taskId: uuid('task_id')
+    .notNull()
+    .references(() => tasks.id),
+  contentVersionId: uuid('content_version_id')
+    .notNull()
+    .references(() => taskContents.id),
+  approvalId: uuid('approval_id')
+    .notNull()
+    .references(() => taskApprovals.id),
+  assetRevision: integer('asset_revision').notNull(),
+  payloadHash: text('payload_hash').notNull(),
+  payload: jsonb('payload')
+    .$type<import('@multi-agent-ops/shared').BrowserPublicationPayload>()
+    .notNull(),
+  confirmedBy: uuid('confirmed_by')
+    .notNull()
+    .references(() => members.id),
+  createdAt: createdAt(),
+});
+export const browserPublicationJobs = pgTable(
+  'browser_publication_jobs',
+  {
+    id: uuid('id')
+      .primaryKey()
+      .references(() => publicationDispatches.id),
+    operationId: uuid('operation_id')
+      .notNull()
+      .references(() => publicationOperations.id),
+    taskId: uuid('task_id')
+      .notNull()
+      .references(() => tasks.id),
+    teamId: uuid('team_id')
+      .notNull()
+      .references(() => teams.id),
+    accountId: uuid('account_id')
+      .notNull()
+      .references(() => accounts.id),
+    confirmationId: uuid('confirmation_id')
+      .notNull()
+      .references(() => publicationPreviews.id),
+    state: text('state')
+      .$type<import('@multi-agent-ops/shared').BrowserPublicationState>()
+      .notNull(),
+    phase: text('phase').notNull(),
+    message: text('message').notNull(),
+    leaseToken: uuid('lease_token'),
+    leaseExpiresAt: time('lease_expires_at'),
+    submitIntentAt: time('submit_intent_at'),
+    cancelRequested: boolean('cancel_requested').notNull().default(false),
+    submissionMayHaveOccurred: boolean('submission_may_have_occurred').notNull().default(false),
+    platformPostId: text('platform_post_id'),
+    url: text('url'),
+    nextCheckAt: time('next_check_at'),
+    verificationDeadlineAt: time('verification_deadline_at'),
+    observations: jsonb('observations')
+      .$type<import('@multi-agent-ops/shared').BrowserPublicationJobView['observations']>()
+      .notNull()
+      .default([]),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
   },
   (t) => [
-    unique('research_submissions_scope_id_key').on(t.taskId, t.attemptId, t.id),
-    unique('research_submissions_authorization_key').on(t.authorizationId),
-    foreignKey({
-      name: 'research_submissions_authorization_fk',
-      columns: [t.taskId, t.attemptId, t.authorizationId],
-      foreignColumns: [
-        researchAuthorizations.taskId,
-        researchAuthorizations.attemptId,
-        researchAuthorizations.id,
-      ],
-    }).onDelete('restrict'),
-    foreignKey({
-      name: 'research_submissions_result_fk',
-      columns: [t.attemptId, t.baseResultId],
-      foreignColumns: [executionSteps.attemptId, executionSteps.resultId],
-    }).onDelete('restrict'),
+    index('browser_publication_due_idx').on(t.state, t.nextCheckAt),
+    uniqueIndex('browser_publication_active_account_idx')
+      .on(t.accountId)
+      .where(
+        sql`${t.state} IN ('queued','running','awaiting_user','submitting','processing','verification_required')`,
+      ),
     check(
-      'research_submissions_arrays_check',
-      sql`jsonb_typeof("research_submissions"."question_ids") = 'array' AND jsonb_array_length("research_submissions"."question_ids") > 0 AND jsonb_typeof("research_submissions"."gap_ids") = 'array' AND jsonb_typeof("research_submissions"."official_site_grants") = 'array'`,
-    ),
-    index('research_submissions_task_idx').on(t.taskId, t.submittedAt),
-  ],
-);
-
-export const researchAuthorizations = pgTable(
-  'research_authorizations',
-  {
-    id: uuid('id').primaryKey().defaultRandom(),
-    taskId: uuid('task_id').notNull(),
-    attemptId: uuid('attempt_id').notNull(),
-    selectionId: uuid('selection_id').notNull(),
-    mode: text('mode').$type<'initial' | 'supplement'>().notNull(),
-    scope: jsonb('scope').$type<ResearchAuthorizationScope | Record<string, unknown>>().notNull(),
-    baseResultId: text('base_result_id'),
-    authorizedBy: uuid('authorized_by')
-      .notNull()
-      .references(() => members.id),
-    authorizedAt: time('authorized_at').notNull().defaultNow(),
-    consumedAt: time('consumed_at'),
-    consumedByStepId: uuid('consumed_by_step_id'),
-  },
-  (t): PgTableExtraConfigValue[] => [
-    unique('research_authorizations_attempt_id_key').on(t.attemptId, t.id),
-    unique('research_authorizations_scope_key').on(t.taskId, t.attemptId, t.id),
-    unique('research_authorizations_step_key').on(t.consumedByStepId),
-    uniqueIndex('research_authorizations_initial_idx')
-      .on(t.attemptId)
-      .where(sql`${t.mode} = 'initial'`),
-    uniqueIndex('research_authorizations_pending_idx')
-      .on(t.attemptId)
-      .where(sql`${t.consumedAt} IS NULL`),
-    foreignKey({
-      name: 'research_authorizations_attempt_fk',
-      columns: [t.taskId, t.attemptId],
-      foreignColumns: [executionAttempts.taskId, executionAttempts.id],
-    }).onDelete('restrict'),
-    // Deliberately task-scoped: a new attempt reuses the original immutable selection.
-    foreignKey({
-      name: 'research_authorizations_selection_fk',
-      columns: [t.taskId, t.selectionId],
-      foreignColumns: [projectSelections.taskId, projectSelections.id],
-    }).onDelete('restrict'),
-    foreignKey({
-      name: 'research_authorizations_base_result_fk',
-      columns: [t.attemptId, t.baseResultId],
-      foreignColumns: [executionSteps.attemptId, executionSteps.resultId],
-    }).onDelete('restrict'),
-    foreignKey({
-      name: 'research_authorizations_consumed_step_fk',
-      columns: [t.attemptId, t.consumedByStepId, t.id],
-      foreignColumns: [executionSteps.attemptId, executionSteps.id, executionSteps.authorizationId],
-    }).onDelete('restrict'),
-    check(
-      'research_authorizations_mode_check',
-      sql`"research_authorizations"."mode" IN ('initial','supplement')`,
-    ),
-    check(
-      'research_authorizations_scope_check',
-      sql`jsonb_typeof("research_authorizations"."scope") = 'object'`,
-    ),
-    check(
-      'research_authorizations_base_check',
-      sql`("research_authorizations"."mode" = 'initial' AND "research_authorizations"."base_result_id" IS NULL) OR ("research_authorizations"."mode" = 'supplement' AND "research_authorizations"."base_result_id" IS NOT NULL)`,
-    ),
-    check(
-      'research_authorizations_consumption_check',
-      sql`("research_authorizations"."consumed_at" IS NULL AND "research_authorizations"."consumed_by_step_id" IS NULL) OR ("research_authorizations"."consumed_at" IS NOT NULL AND "research_authorizations"."consumed_by_step_id" IS NOT NULL AND "research_authorizations"."consumed_at" >= "research_authorizations"."authorized_at")`,
+      'browser_publication_state_check',
+      sql`${t.state} IN ('queued','running','awaiting_user','submitting','processing','published','failed','verification_required','cancelled')`,
     ),
   ],
 );
-
-export const projectSelections = pgTable(
-  'project_selections',
-  {
-    id: uuid('id').primaryKey().defaultRandom(),
-    taskId: uuid('task_id').notNull(),
-    attemptId: uuid('attempt_id').notNull(),
-    hotListSnapshotId: uuid('hot_list_snapshot_id').notNull(),
-    candidateId: text('candidate_id').notNull(),
-    project: jsonb('project').$type<SelectedProject>().notNull(),
-    selectedBy: uuid('selected_by')
-      .notNull()
-      .references(() => members.id),
-    selectedAt: time('selected_at').notNull().defaultNow(),
-  },
-  (t): PgTableExtraConfigValue[] => [
-    unique('project_selections_task_key').on(t.taskId),
-    unique('project_selections_task_id_key').on(t.taskId, t.id),
-    foreignKey({
-      name: 'project_selections_attempt_fk',
-      columns: [t.taskId, t.attemptId],
-      foreignColumns: [executionAttempts.taskId, executionAttempts.id],
-    }).onDelete('restrict'),
-    foreignKey({
-      name: 'project_selections_snapshot_fk',
-      columns: [t.taskId, t.attemptId, t.hotListSnapshotId],
-      foreignColumns: [
-        githubHotSnapshots.taskId,
-        githubHotSnapshots.attemptId,
-        githubHotSnapshots.id,
-      ],
-    }).onDelete('restrict'),
-    check(
-      'project_selections_project_check',
-      sql`(length(btrim("project_selections"."candidate_id")) > 0 AND jsonb_typeof("project_selections"."project") = 'object' AND "project_selections"."project"->>'selectionId' = "project_selections"."id"::text AND "project_selections"."project"->>'candidateId' = "project_selections"."candidate_id" AND "project_selections"."project"->>'hotListSnapshotId' = "project_selections"."hot_list_snapshot_id"::text) IS TRUE`,
-    ),
-  ],
-);
-
-export const githubHotSnapshots = pgTable(
-  'github_hot_snapshots',
-  {
-    id: uuid('id').primaryKey().defaultRandom(),
-    taskId: uuid('task_id').notNull(),
-    attemptId: uuid('attempt_id').notNull(),
-    provider: text('provider').$type<'xxapi'>().notNull(),
-    snapshot: jsonb('snapshot')
-      .$type<{
-        list: GithubHotList;
-        rawResponse: unknown;
-        parserVersion: string;
-      }>()
-      .notNull(),
-    fetchedAt: time('fetched_at').notNull(),
-  },
-  (t): PgTableExtraConfigValue[] => [
-    unique('github_hot_snapshots_task_id_key').on(t.taskId, t.id),
-    unique('github_hot_snapshots_scope_id_key').on(t.taskId, t.attemptId, t.id),
-    unique('github_hot_snapshots_attempt_key').on(t.taskId, t.attemptId),
-    foreignKey({
-      name: 'github_hot_snapshots_attempt_fk',
-      columns: [t.taskId, t.attemptId],
-      foreignColumns: [executionAttempts.taskId, executionAttempts.id],
-    }).onDelete('restrict'),
-    check('github_hot_snapshots_provider_check', sql`"github_hot_snapshots"."provider" = 'xxapi'`),
-    check(
-      'github_hot_snapshots_snapshot_check',
-      sql`(jsonb_typeof("github_hot_snapshots"."snapshot") = 'object' AND jsonb_typeof("github_hot_snapshots"."snapshot"->'list') = 'object' AND "github_hot_snapshots"."snapshot"->'list'->>'id' = "github_hot_snapshots"."id"::text AND "github_hot_snapshots"."snapshot"->'list'->>'provider' = "github_hot_snapshots"."provider" AND ("github_hot_snapshots"."snapshot"->'list'->>'fetchedAt')::timestamptz = "github_hot_snapshots"."fetched_at" AND jsonb_typeof("github_hot_snapshots"."snapshot"->'list'->'items') = 'array' AND length(btrim("github_hot_snapshots"."snapshot"->>'parserVersion')) > 0 AND "github_hot_snapshots"."snapshot" ? 'rawResponse') IS TRUE`,
-    ),
-  ],
-);
-
-export interface AgentSnapshot {
-  executorVersion: 1;
-  mode: 'agent';
-  /** Versioned runtime configuration, never a substitute for research persistence. */
-  configuration: Record<string, unknown>;
-}

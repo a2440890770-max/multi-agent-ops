@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import type {
   OperationBodies,
   OperationQueries,
@@ -16,6 +16,7 @@ import { PublicationSender } from './publication-sender.js';
 import { publicationModel } from './publication-model.js';
 import {
   auditEvents,
+  browserPublicationJobs,
   idempotencyRecords,
   members,
   publicationDispatches,
@@ -264,6 +265,29 @@ export class PublicationService {
           throw new AuthError(409, 'INVALID_STATE', '原交接记录需核对，请先查询任务详情。');
         if (task.activePublishOperationId)
           throw new AuthError(423, 'PUBLICATION_LOCKED', '已有未完成交接，请先处理原操作。');
+        const [browserActive] = await tx
+          .select({ id: browserPublicationJobs.id })
+          .from(browserPublicationJobs)
+          .where(
+            and(
+              eq(browserPublicationJobs.accountId, body.accountId),
+              inArray(browserPublicationJobs.state, [
+                'queued',
+                'running',
+                'submitting',
+                'processing',
+                'awaiting_user',
+                'verification_required',
+              ]),
+            ),
+          )
+          .limit(1);
+        if (browserActive)
+          throw new AuthError(
+            423,
+            'PUBLICATION_LOCKED',
+            '该账号有未完成的浏览器发布，请先核实原发送。',
+          );
         if (task.revision !== body.expectedRevision)
           throw new AuthError(
             409,

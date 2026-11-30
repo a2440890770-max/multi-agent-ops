@@ -19,6 +19,8 @@ export type ExecutionStatus =
   | 'awaiting_clarification'
   | 'awaiting_selection'
   | 'awaiting_materials'
+  | 'awaiting_analysis'
+  | 'awaiting_research_retry'
   | 'awaiting_content'
   | 'queued'
   | 'running'
@@ -36,6 +38,14 @@ export type MemoryType = 'account_preference' | 'task_fact' | 'candidate' | 'con
 export type MemoryStatus = 'active' | 'disabled' | 'deleted';
 export type MemoryPurpose = 'creation' | 'reflection' | 'experiment' | 'management';
 export type SyncStatus = 'pending' | 'running' | 'succeeded' | 'failed';
+export type AgentRole = 'supervisor' | 'research' | 'content' | 'review';
+export interface Applicability {
+  accountId: Id;
+  platform: 'douyin';
+  roles: AgentRole[];
+  purposes: Exclude<MemoryPurpose, 'management'>[];
+  taskId: Id | null;
+}
 
 export interface Member {
   id: Id;
@@ -54,7 +64,8 @@ export interface Session {
 export interface Account {
   id: Id;
   displayName: string;
-  platform: 'weibo';
+  /** weibo is retained only for immutable pre-migration publication snapshots. */
+  platform: 'douyin' | 'legacy_weibo' | 'weibo';
   authorizationStatus: 'unconfigured' | 'valid' | 'expired';
   officialPublishAvailable: boolean;
   platformAccountId: string | null;
@@ -126,10 +137,17 @@ export interface ExecutionLimits {
   maxRetries: number;
   retryBaseMs: number;
   maxCalls: number;
-  maxTokens: number;
-  maxCostMicrosCny: number;
+  /** null for new tasks; numeric historical values are informational and not enforced. */
+  maxTokens: number | null;
+  maxCostMicrosCny: number | null;
 }
 export interface ExecutionCall {
+  toolName?: string | null;
+  sdkSessionId?: string | null;
+  sdkToolUseId?: string | null;
+  parentCallId?: Id | null;
+  inputSnapshotId?: Id | null;
+  authorizationId?: Id | null;
   id: Id;
   taskId: Id;
   attemptId: Id;
@@ -185,6 +203,10 @@ export interface ExecutionAttempt {
   };
 }
 export interface ContentVersion {
+  plan?: import('./schemas/content.js').ContentPlan | null;
+  planHash?: string | null;
+  revisionRound?: number | null;
+  memoryInvalidatedAt?: Timestamp | null;
   id: Id;
   taskId: Id;
   originAttemptId: Id | null;
@@ -206,6 +228,7 @@ export interface ReviewIssue {
   resolved: boolean;
 }
 export interface ReviewRecord {
+  details?: import('./schemas/review.js').ReviewResult;
   id: Id;
   cycleId: Id;
   contentVersionId: Id;
@@ -242,6 +265,7 @@ export interface ManualDecision {
   createdAt: Timestamp;
 }
 export interface Approval {
+  planHash?: string | null;
   id: Id;
   taskId: Id;
   contentVersionId: Id;
@@ -255,7 +279,7 @@ export interface Approval {
   invalidatedReason: string | null;
 }
 // Simulation is an internal test transport; HTTP publish requests cannot select it.
-export type PublishChannel = 'official_api' | 'manual' | 'simulation';
+export type PublishChannel = 'official_api' | 'manual' | 'simulation' | 'browser';
 export interface PublishDispatch {
   previousDispatchId: Id | null;
   reason: string | null;
@@ -276,7 +300,7 @@ export interface PublishDispatch {
 export interface VerificationRecord {
   kind: 'backfill' | 'verification';
   requestedConclusion: 'published' | 'not_published' | 'unknown';
-  observedAccountUid: string | null;
+  observedAccountId: string | null;
   observedBody: string | null;
   note: string;
   manualConfirmed: boolean;
@@ -320,6 +344,13 @@ export interface PublishOperation {
   updatedAt: Timestamp;
 }
 export interface Memory {
+  /** Current, same-team display metadata; omitted by the Agent query DTO. */
+  sourceTaskTitle?: string | null;
+  confirmedByName?: string | null;
+  confirmedExperience?: { id: Id; status: MemoryStatus } | null;
+  lastSyncError?: Failure | null;
+  cleanupStatus?: 'not_required' | 'pending' | 'failed' | 'history_retained';
+  provenance?: import('./schemas/memory-write.js').MemoryProvenance;
   id: Id;
   teamId: Id;
   accountId: Id;
@@ -328,6 +359,7 @@ export interface Memory {
   version: number;
   status: MemoryStatus;
   scope: string;
+  applicability: Applicability;
   sourceTaskId: Id | null;
   sourceVersionId: Id | null;
   sourceReflectionId: Id | null;
@@ -337,7 +369,8 @@ export interface Memory {
   confirmedBy: Id | null;
   confirmedAt: Timestamp | null;
   confirmationReason: string | null;
-  syncStatus: SyncStatus;
+  confirmedVersion: number | null;
+  syncStatus: SyncStatus | 'not_required';
   deletedAt: Timestamp | null;
   createdAt: Timestamp;
   updatedAt: Timestamp;
@@ -346,13 +379,67 @@ export interface MemorySyncJob {
   id: Id;
   memoryId: Id;
   targetVersion: number;
-  action: 'upsert' | 'disable' | 'delete';
+  action: 'upsert' | 'disable' | 'delete' | 'cleanup';
   status: SyncStatus;
   targetScopes: string[];
   attemptCount: number;
   lastError: Failure | null;
+  leaseOwner: string | null;
+  leaseToken: string | null;
+  leaseExpiresAt: Timestamp | null;
   createdAt: Timestamp;
   finishedAt: Timestamp | null;
+}
+export interface GovernedMemorySearch {
+  items: { memory: Memory; score: number }[];
+  semanticUnavailable: boolean;
+  reason: 'no_results' | 'semantic_unavailable' | 'index_not_ready' | null;
+}
+export interface MemoryVersion {
+  memoryId: Id;
+  version: number;
+  body: string | null;
+  bodyHash: string | null;
+  applicability: Applicability;
+  evidenceRefs: SourceRef[];
+  uncertainties: string[];
+  confirmation: { actorId: Id; at: Timestamp; reason: string } | null;
+  changedBy: Id | null;
+  changeReason: string;
+  createdAt: Timestamp;
+}
+export interface MemoryContextRef {
+  id: Id;
+  callId: Id | null;
+  deliveryId: Id | null;
+  stepId: Id;
+  attemptId: Id;
+  inputSnapshotId: Id;
+  memoryId: Id;
+  memoryVersion: number;
+  role: AgentRole;
+  purpose: Exclude<MemoryPurpose, 'management'>;
+  disposition: 'provided' | 'trimmed' | 'invalidated';
+  reason: string | null;
+  policyVersion: number;
+  createdAt: Timestamp;
+}
+export interface MemoryReexecutionRequest {
+  id: Id;
+  taskId: Id;
+  attemptId: Id;
+  status: 'pending_runtime';
+  restartRole: 'content' | 'review';
+  memoryRefs: MemoryRef[];
+  requestedAt: Timestamp;
+  updatedAt: Timestamp;
+}
+export interface TaskMemoryContext {
+  taskId: Id;
+  attemptId: Id | null;
+  items: MemoryContextRef[];
+  nextCursor: string | null;
+  reexecutionRequests: MemoryReexecutionRequest[];
 }
 export interface Reflection {
   id: Id;
@@ -392,6 +479,9 @@ export interface AgentStep {
   };
   error: Failure | null;
   traceUrl: string | null;
+  revisionRound?: number | null;
+  editorialOutput?:
+    import('./schemas/editorial-execution.js').EditorialRunResponse['result'] | null;
   supervisorOutput?: import('./schemas/supervisor.js').SupervisorOutput | null;
 }
 export interface WorkLock {
@@ -458,14 +548,21 @@ export interface TaskDetail extends TaskSummary {
     executorMode: 'mock' | 'agent' | 'disabled';
     hotList: import('./schemas/research.js').GithubHotList | null;
     lastDecision: import('./schemas/supervisor.js').SupervisorOutput | null;
+    editorialRetryStage?: 'content' | 'review';
     research?: {
+      retrySourcePlan?: {
+        repositoryAnalysis?: import('./schemas/repository-analysis.js').RepositoryAnalysisOptions;
+        mode: 'readme_only' | 'provided';
+        skipSourceIds: string[];
+        continueWithAvailable: boolean;
+      };
       selectedProject: import('./schemas/research.js').SelectedProject | null;
       pendingAuthorization: {
         id: Id;
         mode: 'initial' | 'supplement';
         baseResultId: Id | null;
       } | null;
-      latestReport: { id: Id; version: number } | null;
+      latestResult: { id: Id; version: number } | null;
       actions: {
         selectProject: ActionAvailability;
         retryResearch: ActionAvailability;
@@ -502,12 +599,4 @@ export interface Experiment {
   durationMs: number | null;
   limitations: string[];
   traceUrl: string | null;
-}
-/** No arm labels, model names, trace links or strategy identity before blind scoring. */
-export interface BlindItem {
-  id: Id;
-  experimentId: Id;
-  version: number;
-  prompt: string;
-  choices: { id: Id; body: string }[];
 }

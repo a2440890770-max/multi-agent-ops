@@ -1,4 +1,9 @@
 import { z } from 'zod';
+import {
+  RepositoryLocationSchema,
+  RepositoryAnalysisOptionsSchema,
+} from './repository-analysis.js';
+import { TraceRefSchema } from './observability.js';
 
 const text = z.string().min(1).regex(/\S/);
 const id = text;
@@ -56,6 +61,7 @@ export const ResearchMaterialSchema = z.strictObject({
   sourceId: id,
   version: z.int().positive(),
   kind: z.enum([
+    'repository_file',
     'webpage_text',
     'pasted_text',
     'subtitles',
@@ -70,6 +76,7 @@ export const ResearchMaterialSchema = z.strictObject({
   framePositions: z.array(
     z.strictObject({ frameAssetId: id, timeSeconds: z.number().nonnegative() }),
   ),
+  repositoryLocation: RepositoryLocationSchema.optional(),
   capturedAt: time,
   truncated: z.boolean(),
   coverage: z.strictObject({ startSeconds: z.number(), endSeconds: z.number() }).nullable(),
@@ -77,105 +84,15 @@ export const ResearchMaterialSchema = z.strictObject({
     .strictObject({ userId: id, confirmedAt: time, materialVersion: z.int().positive() })
     .nullable(),
 });
-export const ResearchEvidenceSchema = z.strictObject({
-  id,
-  sourceId: id,
-  materialId: id,
-  excerpt: text,
-  directness: z.enum(['direct', 'indirect']),
-  locator: z.discriminatedUnion('kind', [
-    z.strictObject({
-      kind: z.literal('text'),
-      startOffset: z.int().nonnegative(),
-      endOffset: z.int().positive(),
-    }),
-    z.strictObject({
-      kind: z.literal('video'),
-      startSeconds: z.number(),
-      endSeconds: z.number(),
-    }),
-    z.strictObject({
-      kind: z.literal('frame'),
-      frameAssetId: id,
-      timeSeconds: z.number().nonnegative(),
-    }),
-  ]),
-});
-export const ResearchClaimSchema = z.strictObject({
-  id,
-  kind: z.enum(['fact', 'third_party_opinion', 'inference']),
-  statement: text,
-  attribution: text.nullable(),
-  evidenceIds: z.array(id),
-  refutingEvidenceIds: z.array(id),
-  premiseClaimIds: z.array(id),
-  questionIds: z.array(id).min(1),
-  limitations: z.array(text),
-});
-export const ResearchGapSchema = z.strictObject({
-  id,
-  questionIds: z.array(id),
-  sectionIds: z.array(id),
-  severity: EvidenceSeveritySchema,
-  claim: text,
-  impact: text,
-  requestedMaterial: text,
-});
 export const ResearchWarningSchema = z.strictObject({
   code: text,
   message: text,
   relatedRefs: z.array(id),
 });
-export const ResearchReportSchema = z.strictObject({
-  schemaVersion: z.literal('1.0'),
-  status: z.enum(['completed', 'partial']),
-  summary: text,
-  questions: z
-    .array(
-      ResearchQuestionSchema.extend({
-        origin: z.enum(['supervisor', 'research']),
-        status: z.enum(['answered', 'partial', 'unanswered']),
-        claimIds: z.array(id),
-        gapIds: z.array(id),
-      }),
-    )
-    .min(1),
-  claims: z.array(ResearchClaimSchema),
-  sections: z
-    .array(
-      z.strictObject({
-        id,
-        title: text,
-        requirementRef: id,
-        status: z.enum(['supported', 'insufficient_evidence']),
-        claimIds: z.array(id),
-        gapIds: z.array(id),
-      }),
-    )
-    .min(1),
-  evidence: z.array(ResearchEvidenceSchema),
-  gaps: z.array(ResearchGapSchema),
-  conflicts: z.array(
-    z.strictObject({
-      id,
-      description: text,
-      evidenceIds: z.array(id).min(2),
-      resolution: text.nullable(),
-      gapId: id.nullable(),
-    }),
-  ),
-  suggestedAngles: z.array(
-    z.strictObject({ angle: text, claimIds: z.array(id).min(1), limitations: z.array(text) }),
-  ),
-  warnings: z.array(ResearchWarningSchema),
-  changes: z.array(
-    z.strictObject({
-      kind: z.enum(['added', 'revised', 'retracted', 'gap_opened', 'gap_resolved', 'gap_changed']),
-      previousRef: id.nullable(),
-      currentRef: id.nullable(),
-      reason: text,
-    }),
-  ),
+/** Native model output identifies actual reads; the host returns their original body verbatim. */
+export const ResearchCollectionOutputSchema = z.strictObject({
+  schemaVersion: z.literal('2.0'),
+  materialIds: z.array(id),
 });
 export const ResearchToolAttemptSchema = z.strictObject({
   id,
@@ -197,6 +114,7 @@ export const ResearchMetadataSchema = z.strictObject({
   traceId: id.nullable(),
   parentToolUseId: id.nullable(),
   durationMs: z.number().nonnegative(),
+  trace: TraceRefSchema.optional(),
 });
 const resultIdentity = {
   id,
@@ -209,13 +127,18 @@ const resultIdentity = {
 /** Host-owned envelope. Model output alone can never manufacture this accepted result. */
 export const ResearchAcceptedResultSchema = z.strictObject({
   ...resultIdentity,
-  report: ResearchReportSchema,
+  schemaVersion: z.literal('2.0'),
+  status: z.enum(['completed', 'partial']),
+  request: ResearchRequestSchema,
+  warnings: z.array(ResearchWarningSchema),
   sources: z.array(ResearchSourceSchema),
   materials: z.array(ResearchMaterialSchema),
   toolAttempts: z.array(ResearchToolAttemptSchema),
   metadata: ResearchMetadataSchema,
 });
 export const ResearchRuntimeContextSchema = z.strictObject({
+  repositoryAnalysis: RepositoryAnalysisOptionsSchema.optional(),
+  sourceMode: z.enum(['readme_only', 'provided']).optional(),
   now: time,
   timezone: text,
   skills: z.array(
@@ -234,7 +157,7 @@ export const ResearchRuntimeContextSchema = z.strictObject({
     maxFetchCalls: z.int().nonnegative(),
     maxVideoCalls: z.int().nonnegative(),
     maxOutputAttempts: z.int().positive(),
-    maxBudgetUsd: z.number().nonnegative(),
+    maxBudgetUsd: z.number().nonnegative().nullable().default(null),
   }),
 });
 /** Host-provided data used to construct a child's context. These fields grant no permission. */
@@ -252,9 +175,7 @@ export const ResearchInputsSchema = z.strictObject({
     sources: z.array(ResearchSourceSchema),
     materials: z.array(ResearchMaterialSchema),
   }),
-  supplementScope: z
-    .strictObject({ questionIds: z.array(id).min(1), gapIds: z.array(id) })
-    .nullable(),
+  supplementScope: z.strictObject({ questionIds: z.array(id).min(1) }).nullable(),
   runtimeContext: ResearchRuntimeContextSchema,
 });
 export const ResearchContextSchema = z.strictObject({
@@ -265,17 +186,17 @@ export const ResearchContextSchema = z.strictObject({
   request: ResearchRequestSchema,
   contentContext: ResearchInputsSchema.shape.contentContext,
   referenceMaterials: ResearchInputsSchema.shape.referenceMaterials,
-  previousReport: ResearchAcceptedResultSchema.nullable(),
+  previousResult: ResearchAcceptedResultSchema.nullable(),
   supplementScope: ResearchInputsSchema.shape.supplementScope,
   runtimeContext: ResearchRuntimeContextSchema,
 });
 export const ResearchRunResultSchema = z.discriminatedUnion('outcome', [
-  z.strictObject({ outcome: z.literal('reported'), result: ResearchAcceptedResultSchema }),
+  z.strictObject({ outcome: z.literal('collected'), result: ResearchAcceptedResultSchema }),
   z.strictObject({
     outcome: z.enum(['failed', 'cancelled']),
     execution: ExecutionRefSchema,
     authorizationId: id,
-    report: z.null(),
+    result: z.null(),
     toolAttempts: z.array(ResearchToolAttemptSchema),
     error: z.strictObject({ code: text, message: text }),
   }),
@@ -284,9 +205,6 @@ export type ResearchRequest = z.infer<typeof ResearchRequestSchema>;
 export type GithubHotList = z.infer<typeof GithubHotListSchema>;
 export type SelectedProject = z.infer<typeof SelectedProjectSchema>;
 export type ResearchContext = z.infer<typeof ResearchContextSchema>;
-export type ResearchReport = z.infer<typeof ResearchReportSchema>;
 export type ResearchAcceptedResult = z.infer<typeof ResearchAcceptedResultSchema>;
-export type ResearchClaim = z.infer<typeof ResearchClaimSchema>;
-export type ResearchGap = z.infer<typeof ResearchGapSchema>;
 export type ResearchInputs = z.infer<typeof ResearchInputsSchema>;
 export type ResearchRunResult = z.infer<typeof ResearchRunResultSchema>;

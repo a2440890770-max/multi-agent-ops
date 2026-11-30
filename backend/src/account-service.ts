@@ -71,9 +71,9 @@ export class AccountService {
     if (
       !body.displayName.trim() ||
       !body.reason.trim() ||
-      !/^[1-9][0-9]{0,19}$/.test(body.platformAccountId)
+      !/^[A-Za-z0-9_-]{1,128}$/.test(body.platformAccountId)
     )
-      throw new AuthError(400, 'VALIDATION_ERROR', '请填写微博昵称、有效数字UID和登记原因。');
+      throw new AuthError(400, 'VALIDATION_ERROR', '请填写抖音昵称、有效抖音账号标识和登记原因。');
     if (body.manualPublishEnabled && !body.manualAuthorizationConfirmed)
       throw new AuthError(
         422,
@@ -147,8 +147,10 @@ export class AccountService {
             '账号登记已更新，请核对服务器账号后再保存。',
           );
         const uidChanged = !!current && current.platformAccountId !== body.platformAccountId;
+        const platformChanged = !!current && current.platform !== 'douyin';
         if (
           uidChanged &&
+          !platformChanged &&
           (current.credentialRef ||
             current.officialPublishAvailable ||
             current.authorizationStatus === 'valid')
@@ -156,11 +158,20 @@ export class AccountService {
           throw new AuthError(
             409,
             'ACCOUNT_UNAUTHORIZED',
-            '当前账号关联官方授权，请先解除原授权再更换真实UID。',
+            '当前账号关联官方授权，请先解除原授权再更换抖音账号标识。',
           );
         const fields = {
           displayName: body.displayName.trim(),
+          platform: 'douyin' as const,
           platformAccountId: body.platformAccountId,
+          ...(platformChanged
+            ? {
+                authorizationStatus: 'unconfigured' as const,
+                officialPublishAvailable: false,
+                credentialRef: null,
+                authorizationExpiresAt: null,
+              }
+            : {}),
           manualPublishEnabled: body.manualPublishEnabled,
           registrationVersion: version + 1,
           registeredBy: actor.id,
@@ -183,13 +194,14 @@ export class AccountService {
         if (affected.some((task) => task.activePublishOperationId))
           throw new AuthError(423, 'PUBLICATION_LOCKED', '账号存在未完成交接，暂不能变更登记。');
         for (const task of affected) {
-          const invalidate = version === 0 || uidChanged || !body.manualPublishEnabled;
+          const invalidate =
+            version === 0 || uidChanged || platformChanged || !body.manualPublishEnabled;
           if (invalidate)
             await invalidateApproval(
               tx,
               task,
               now,
-              '目标微博账号首次登记、UID变更或人工操作资格已停用，请重新审核批准。',
+              '抖音账号首次登记、标识变更或人工操作资格停用，请重新审核批准。',
             );
           await tx
             .update(tasks)

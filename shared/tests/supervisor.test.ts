@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { z } from 'zod';
 import {
@@ -7,12 +8,19 @@ import {
   validateSupervisorDecision,
   SupervisorDecisionError,
   buildAllowedReferences,
+  gapsForAutomaticContentHandoff,
+  validateResearchExtractionResult,
   type SupervisorContext,
   type SupervisorOutput,
 } from '../src/index.js';
 
+const extractionFixture = JSON.parse(
+  readFileSync(new URL('./fixtures/research-extraction.json', import.meta.url), 'utf8'),
+);
+
 const context: SupervisorContext = {
   schemaVersion: '2.0',
+  acceptedGapIds: [],
   execution: {
     taskId: 'task-1',
     attemptId: 'attempt-1',
@@ -287,7 +295,24 @@ test('契约可以导出为 draft-7 JSON Schema，保留严格对象和分支约
   const outputSchema = z.toJSONSchema(SupervisorOutputSchema, { target: 'draft-7' });
   assert.equal(inputSchema.additionalProperties, false);
   assert.equal(inputSchema.properties?.schemaVersion?.const, '2.0');
-  assert.equal(outputSchema.oneOf?.length, 4);
+  assert.deepEqual(
+    outputSchema.oneOf?.map((branch) => branch.properties?.decision?.const),
+    [
+      'awaiting_selection',
+      'needs_clarification',
+      'analysis_failed',
+      'retry_research',
+      'research_paused',
+      'needs_materials',
+      'ready_for_content',
+      'ready_for_extraction',
+    ],
+  );
+  const paused = outputSchema.oneOf?.find(
+    (branch) => branch.properties?.decision?.const === 'research_paused',
+  );
+  assert.ok(paused?.required?.includes('reasonCode'));
+  assert.equal(paused.properties?.reasonCode?.const, 'RESEARCH_BUDGET_EXHAUSTED');
   for (const branch of outputSchema.oneOf ?? []) {
     assert.equal(typeof branch, 'object');
     if (typeof branch !== 'object') continue;
@@ -295,4 +320,73 @@ test('契约可以导出为 draft-7 JSON Schema，保留严格对象和分支约
     assert.ok(branch.required?.includes('decision'));
   }
   assert.doesNotThrow(() => JSON.stringify({ inputSchema, outputSchema }));
+});
+
+test('自动接受缺口：有可用正文 claim 时允许带缺口交接，拒绝把同一缺口列为待补资料', () => {
+  const report = structuredClone(validateResearchExtractionResult(extractionFixture));
+  report.extraction.status = 'partial';
+  report.extraction.questions[0]!.status = 'partial';
+  report.extraction.questions[0]!.gapIds = ['gap-auto-1'];
+  report.extraction.gaps = [
+    {
+      id: 'gap-auto-1',
+      questionIds: [report.extraction.questions[0]!.id],
+      sectionIds: [],
+      severity: 'core',
+      availability: 'actionable',
+      claim: '增量应用与前端工具执行路径尚未读取。',
+      impact: '当前证据未完整回答该研究问题。',
+      requestedMaterial: '补查尚未读取的实现。',
+    },
+  ];
+  const autoContext: SupervisorContext = {
+    ...context,
+    sourceMode: 'readme_only',
+    selectedProject: report.selectedProject,
+    execution: report.execution,
+    researchContext: {
+      ...context.researchContext,
+      authorizationId: 'auth-1',
+      authorizationUsed: true,
+    },
+  };
+  assert.equal(gapsForAutomaticContentHandoff(report, autoContext).length, 1);
+  const ready: SupervisorOutput = {
+    decision: 'ready_for_content',
+    summary: '已有可用于正文的 claim，剩余缺口转交内容生成补充。',
+    basisRefs: [report.id],
+    defaultsUsed: [],
+    warnings: [],
+    researchResultId: report.id,
+    contentBrief: {
+      topic: '项目介绍',
+      objective: '解释用途',
+      constraints: [],
+      usableClaimIds: [report.extraction.claims[0]!.id],
+      exclusions: [],
+    },
+  };
+  assert.equal(
+    validateSupervisorDecision(ready, autoContext, [report]).decision,
+    'ready_for_content',
+  );
+  const needs: SupervisorOutput = {
+    decision: 'needs_materials',
+    summary: '等待用户补充。',
+    basisRefs: [report.id],
+    defaultsUsed: [],
+    warnings: [],
+    researchResultId: report.id,
+    blockingGaps: [
+      {
+        researchGapId: 'gap-auto-1',
+        impact: '当前证据未完整回答该研究问题。',
+        requestedMaterial: '补查尚未读取的实现。',
+      },
+    ],
+  };
+  assert.throws(
+    () => validateSupervisorDecision(needs, autoContext, [report]),
+    /SUPERVISOR_GAP_INVALID/,
+  );
 });

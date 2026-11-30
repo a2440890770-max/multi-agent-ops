@@ -156,7 +156,7 @@ export function timeFailure(
 ): Failure | undefined {
   const limits = attempt.executionLimits;
   if (!limits) return;
-  if (activeDuration(attempt, now) >= limits.attemptTimeoutMs)
+  if (activeDuration(attempt, now) - attempt.retryActiveBaselineMs >= limits.attemptTimeoutMs)
     return problem('EXECUTION_ATTEMPT_TIMEOUT', '本次执行累计时长超限；不包含排队和等待澄清时间。');
   if (step.startedAt && now.getTime() - step.startedAt.getTime() >= limits.stepTimeoutMs)
     return problem('EXECUTION_STEP_TIMEOUT', '步骤累计执行超时，已停止后续调度。');
@@ -175,12 +175,7 @@ export async function ensureControlPolicy(tx: ExecutionTransaction, job: Control
     .where(eq(executionAttempts.id, job.attempt.id));
 }
 function validQuantity(value: unknown): value is number {
-  return (
-    typeof value === 'number' &&
-    Number.isSafeInteger(value) &&
-    value >= 0 &&
-    value <= 1_000_000_000_000
-  );
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 function reservationFailure(value: CallReservation): Failure | undefined {
   if (
@@ -188,32 +183,22 @@ function reservationFailure(value: CallReservation): Failure | undefined {
     !validQuantity(value.maxTokens) ||
     !validQuantity(value.maxCostMicrosCny) ||
     !value.pricingRef?.trim() ||
-    value.pricingRef.length > 200 ||
-    (value.kind === 'model' && value.maxTokens < 1)
+    value.pricingRef.length > 200
   )
     return problem(
       'EXECUTION_PRICING_UNCONFIGURED',
-      '调用缺少有效的用量上界或计价版本，未发起请求。',
+      '调用缺少有效的用量记录参数或计价版本，未发起请求。',
     );
 }
 function budgetFailure(
   budget: typeof executionBudgets.$inferSelect,
   extraCalls: number,
-  tokens: number,
-  cost: number,
 ): Failure | undefined {
   if (budget.calls + extraCalls > budget.limits.maxCalls)
     return problem(
       'EXECUTION_BUDGET_CALLS_EXCEEDED',
       '任务累计调用次数超限，包含所有尝试和技术重试。',
     );
-  if (budget.chargedTokens + tokens > budget.limits.maxTokens)
-    return problem(
-      'EXECUTION_BUDGET_TOKENS_EXCEEDED',
-      '任务累计 Token 预算不足，已包含未知用量的预占额度。',
-    );
-  if (budget.chargedCostMicrosCny + cost > budget.limits.maxCostMicrosCny)
-    return problem('EXECUTION_BUDGET_COST_EXCEEDED', '任务累计估算费用预算不足，已停止后续调用。');
 }
 export async function admitControlledCall(
   tx: ExecutionTransaction,
@@ -249,14 +234,17 @@ export async function admitControlledCall(
     .where(eq(executionBudgets.taskId, job.task.id))
     .for('update');
   if (!budget) throw new Error('execution budget is missing');
-  const exceeded = budgetFailure(budget, 1, reservation.maxTokens, reservation.maxCostMicrosCny);
+  const exceeded = budgetFailure(budget, 1);
   if (exceeded) return { failure: exceeded };
   await tx.update(executionSteps).set({ nextCallAt: null }).where(eq(executionSteps.id, step.id));
   const limits = job.attempt.executionLimits!;
   const deadline = Math.min(
     now.getTime() + limits.callTimeoutMs,
     step.startedAt!.getTime() + limits.stepTimeoutMs,
-    now.getTime() + limits.attemptTimeoutMs - activeDuration(job.attempt, now),
+    now.getTime() +
+      limits.attemptTimeoutMs -
+      activeDuration(job.attempt, now) +
+      job.attempt.retryActiveBaselineMs,
   );
   const [call] = await tx
     .insert(executionCalls)
@@ -353,12 +341,7 @@ export async function finishControlledCall(
   };
   if (!validUsage)
     error = problem('EXECUTION_USAGE_INVALID', '调用返回无效用量，保留预占额度并停止执行。');
-  else if (tokens > call.reservedTokens || cost > call.reservedCostMicrosCny)
-    error = problem(
-      'EXECUTION_RESERVATION_EXCEEDED',
-      '调用消耗超过适配器声明的上界，已记录消耗并停止执行。',
-    );
-  error = budgetFailure(updatedBudget, 0, 0, 0) ?? error;
+  error = budgetFailure(updatedBudget, 0) ?? error;
   await tx
     .update(executionBudgets)
     .set({
@@ -400,7 +383,8 @@ export async function finishControlledCall(
   if (
     retryable &&
     step.retryCount < limits.maxRetries &&
-    activeDuration(job.attempt, now) + delay < limits.attemptTimeoutMs &&
+    activeDuration(job.attempt, now) - job.attempt.retryActiveBaselineMs + delay <
+      limits.attemptTimeoutMs &&
     now.getTime() + delay < step.startedAt!.getTime() + limits.stepTimeoutMs
   ) {
     await tx
@@ -466,7 +450,7 @@ export async function expireControlledAttempts(db: Database, clock?: () => Date)
         and(
           eq(executionAttempts.status, 'running'),
           isNotNull(executionAttempts.executionLimits),
-          sql`(${executionAttempts.activeElapsedMs} + greatest(0, extract(epoch FROM (${now}::timestamptz - ${executionAttempts.activeSince})) * 1000) >= (${executionAttempts.executionLimits}->>'attemptTimeoutMs')::bigint OR ${executionSteps.startedAt} + (${executionAttempts.executionLimits}->>'stepTimeoutMs')::bigint * interval '1 millisecond' <= ${now})`,
+          sql`(${executionAttempts.activeElapsedMs} - ${executionAttempts.retryActiveBaselineMs} + greatest(0, extract(epoch FROM (${now}::timestamptz - ${executionAttempts.activeSince})) * 1000) >= (${executionAttempts.executionLimits}->>'attemptTimeoutMs')::bigint OR ${executionSteps.startedAt} + (${executionAttempts.executionLimits}->>'stepTimeoutMs')::bigint * interval '1 millisecond' <= ${now})`,
         ),
       )
       .limit(20)

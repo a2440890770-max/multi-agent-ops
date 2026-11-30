@@ -62,7 +62,8 @@ let hotCalls,
   contexts,
   heldSignals,
   lastRequest,
-  emptyHotList = false;
+  emptyHotList = false,
+  hotBusinessFailure = false;
 
 before(async () => {
   await admin.connect();
@@ -109,6 +110,7 @@ beforeEach(async () => {
   heldSignals = [];
   lastRequest = null;
   emptyHotList = false;
+  hotBusinessFailure = false;
   const teamId = (
     await client.query("INSERT INTO teams(name) VALUES ('offline Agent team') RETURNING id")
   ).rows[0].id;
@@ -144,19 +146,27 @@ beforeEach(async () => {
   agent = createAgentService({
     serviceToken: token,
     backendBaseUrl: backendBase,
-    env: { DEEPSEEK_API_KEY: 'offline-never-sent' },
+    env: { OPENCODE_API_KEY: 'offline-never-sent' },
     acquireHotList: async () => {
       hotCalls++;
       return parseGithubHot({
         provider: 'xxapi',
         requestUrl: GITHUB_HOT_API_URL,
         fetchedAt: new Date().toISOString(),
-        data: {
-          code: 200,
-          data: emptyHotList
-            ? []
-            : [{ title: 'fixture', desc: '离线候选', url: 'https://github.com/example/fixture' }],
-        },
+        data: hotBusinessFailure
+          ? { code: -2, msg: 'private upstream failure', data: [] }
+          : {
+              code: 200,
+              data: emptyHotList
+                ? []
+                : [
+                    {
+                      title: 'fixture',
+                      desc: '离线候选',
+                      url: 'https://github.com/example/fixture',
+                    },
+                  ],
+            },
       });
     },
     run: (context, options) =>
@@ -166,7 +176,7 @@ beforeEach(async () => {
           sdkCalls++;
           contexts.push(context);
           const session = (async function* () {
-            if (context.task.originalRequest.includes('校验拒绝后限额')) {
+            if (context.task.originalRequest.includes('校验拒绝后高用量')) {
               for (const group of sdkOptions.hooks.PreToolUse)
                 for (const callback of group.hooks) {
                   const denied = await callback(
@@ -249,7 +259,7 @@ beforeEach(async () => {
               num_turns: 1,
               total_cost_usd: 0,
               modelUsage: {
-                'deepseek-flash': {
+                'deepseek-v4.1-flash': {
                   inputTokens: 100,
                   outputTokens: 20,
                   cacheReadInputTokens: 10,
@@ -270,6 +280,17 @@ beforeEach(async () => {
     new AgentClient({
       baseUrl: `http://127.0.0.1:${agent.server.address().port}`,
       serviceToken: token,
+      fetch: (url, init) => {
+        const body = JSON.parse(init.body);
+        const request = body.context?.task.originalRequest ?? '';
+        if (request.includes('Agent传输超时') || request.includes('Agent连接失败'))
+          throw new TypeError('private transport details', {
+            cause: Object.assign(new Error('private connection details'), {
+              code: request.includes('Agent传输超时') ? 'UND_ERR_CONNECT_TIMEOUT' : 'ECONNREFUSED',
+            }),
+          });
+        return fetch(url, init);
+      },
     }),
     { pollMs: 10, heartbeatMs: 20, leaseMs: 1000 },
   );
@@ -411,10 +432,10 @@ test('诊断从真实 Agent HTTP 失败传回后端并保存，模型正文不�
   assert.equal(sdkCalls, 1);
 });
 
-test('先拒绝后触发 Token 上限，原拒绝码及字段路径仍经 HTTP 持久化', async () => {
-  const initial = await start('校验拒绝后限额');
+test('高用量不再触发 Token 中断，缺少最终输出仍保留原拒绝诊断', async () => {
+  const initial = await start('校验拒绝后高用量');
   const detail = await waitFor(initial.task.id, 'failed');
-  assert.equal(detail.currentAttempt.error.code, 'SUPERVISOR_TOKEN_LIMIT');
+  assert.equal(detail.currentAttempt.error.code, 'SUPERVISOR_NO_RESULT');
   const steps = (
     await client.query(
       'SELECT runtime_metadata FROM execution_steps WHERE attempt_id=$1 AND frozen_input IS NOT NULL',
@@ -435,7 +456,8 @@ test('先拒绝后触发 Token 上限，原拒绝码及字段路径仍经 HTTP �
       reason: 'not_in_allowed_context_reference_set',
     },
   ]);
-  assert.ok(trace.tokenObservation.observed >= trace.tokenObservation.limit);
+  assert.ok(trace.tokenObservation.observed >= 1000);
+  assert.equal(trace.tokenObservation.limit, null);
   assert.ok(!JSON.stringify(steps).includes('private-model-summary'));
   assert.equal(sdkCalls, 1);
 });
@@ -456,8 +478,32 @@ test('SDK 失败结束 attempt，未知费用保留预占，不自动重试', as
   assert.equal(calls.length, 1);
   assert.equal(calls[0].tokens_known, false);
   assert.equal(calls[0].cost_known, false);
-  assert.equal(Number(calls[0].charged_tokens), 100000);
+  assert.equal(Number(calls[0].charged_tokens), 0);
+  assert.equal(calls[0].tokens_known, false);
 });
+
+for (const [request, code, message] of [
+  ['Agent传输超时', 'AGENT_REQUEST_TIMEOUT', '等待 Agent 服务响应超时'],
+  ['Agent连接失败', 'AGENT_NETWORK_ERROR', '后端与 Agent 服务连接失败或中断'],
+])
+  test(`${code} 独立记入执行历史并显示明确原因，不自动重发模型调用`, async () => {
+    const initial = await start(request);
+    const detail = await waitFor(initial.task.id, 'failed');
+    assert.equal(detail.currentAttempt.error.code, code);
+    assert.ok(detail.currentAttempt.error.message.includes(message));
+    assert.ok(!detail.currentAttempt.error.message.includes('private'));
+    assert.equal(sdkCalls, 0);
+    assert.equal(hotCalls, 1);
+    const calls = (
+      await client.query(
+        "SELECT status,error FROM task_execution_calls WHERE task_id=$1 AND kind='model'",
+        [initial.task.id],
+      )
+    ).rows;
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].status, 'failed');
+    assert.equal(calls[0].error.code, code);
+  });
 
 test('停止会 fence 旧代次并取消远端 SDK，迟到结果不写入且不重试', async () => {
   const initial = await start('等待取消');
@@ -499,4 +545,16 @@ test('空榜单可回查，明确失败且不调用模型', async () => {
   assert.equal(hotCalls, 1);
   assert.equal(sdkCalls, 0);
   assert.deepEqual(detail.agentExecution.hotList.items, []);
+});
+
+test('XXAPI 业务失败显示供应商异常，真实 HTTP 传递原因且不当成空榜单或调用模型', async () => {
+  hotBusinessFailure = true;
+  const initial = await start();
+  const detail = await waitFor(initial.task.id, 'failed');
+  assert.equal(detail.currentAttempt.error.code, 'XXAPI_BUSINESS_ERROR');
+  assert.ok(detail.currentAttempt.error.message.includes('供应商 XXAPI 返回业务失败'));
+  assert.ok(!detail.currentAttempt.error.message.includes('private'));
+  assert.equal(hotCalls, 1);
+  assert.equal(sdkCalls, 0);
+  assert.equal(detail.agentExecution.hotList, null);
 });
