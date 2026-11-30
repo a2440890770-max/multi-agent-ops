@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import https from 'node:https';
+import type { IncomingMessage } from 'node:http';
+import { gunzipSync, inflateSync, brotliDecompressSync } from 'node:zlib';
 import { z } from 'zod';
 import { GithubHotAcquisitionSchema, type GithubHotAcquisition } from '@multi-agent-ops/shared';
 
@@ -22,6 +25,7 @@ export class GithubHotError extends Error {
       | 'XXAPI_TIMEOUT'
       | 'XXAPI_HTTP_ERROR'
       | 'XXAPI_INVALID_JSON'
+      | 'XXAPI_BUSINESS_ERROR'
       | 'XXAPI_BUSINESS_RESPONSE_INVALID'
       | 'XXAPI_REPOSITORY_INVALID'
       | 'XXAPI_DUPLICATE_REPOSITORY'
@@ -36,6 +40,9 @@ export class GithubHotError extends Error {
 
 /** Preserve provider order. Invalid/duplicate rows fail explicitly; never guess or merge. */
 export function parseGithubHot(snapshot: GithubHotSnapshot): GithubHotAcquisition {
+  const status = z.object({ code: z.int() }).safeParse(snapshot.data);
+  if (status.success && status.data.code !== 200)
+    throw new GithubHotError('XXAPI_BUSINESS_ERROR', 'XXAPI 热榜服务返回业务失败，未取得榜单。');
   const envelope = z
     .object({
       code: z.literal(200),
@@ -101,11 +108,85 @@ export interface GithubHotOptions {
   signal?: AbortSignal;
   /** Offline tests inject a transport; production uses the project's native fetch. */
   fetch?: typeof globalThis.fetch;
+  /**
+   * Skip AGENT_EGRESS_PROXY and use globalThis.fetch directly.
+   * Set to true when the target endpoint (v2.xxapi.cn) is reachable without
+   * the agent's egress proxy — e.g. it is a domestic API that the proxy blocks.
+   */
+  bypassProxy?: boolean;
+}
+
+/** Native Node transport with a per-request proxy; never changes the host's global fetch. */
+async function fetchThroughPinnedProxy(
+  proxy: string,
+  apiKey: string,
+  signal: AbortSignal,
+): Promise<{ response: Pick<Response, 'ok' | 'status' | 'json'>; close(): void }> {
+  let url: URL;
+  try {
+    url = new URL(proxy);
+  } catch {
+    throw new GithubHotError('XXAPI_CONFIGURATION_INVALID', 'XXAPI 出站代理地址无效。');
+  }
+  if (!['http:', 'https:'].includes(url.protocol))
+    throw new GithubHotError('XXAPI_CONFIGURATION_INVALID', 'XXAPI 出站代理必须为 HTTP(S) 地址。');
+  const agent = new https.Agent({
+    keepAlive: false,
+    proxyEnv: { HTTPS_PROXY: proxy, https_proxy: proxy, NO_PROXY: '', no_proxy: '' },
+  });
+  try {
+    const incoming = await new Promise<IncomingMessage>((resolve, reject) => {
+      const request = https.request(
+        GITHUB_HOT_API_URL,
+        {
+          agent,
+          method: 'GET',
+          signal,
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            Accept: 'application/json',
+            'Accept-Encoding': 'identity',
+          },
+        },
+        resolve,
+      );
+      request.once('error', reject);
+      request.end();
+    });
+    const status = incoming.statusCode ?? 502;
+    return {
+      close: () => {
+        incoming.destroy();
+        agent.destroy();
+      },
+      response: {
+        ok: status >= 200 && status < 300,
+        status,
+        json: async () => {
+          const chunks: Buffer[] = [];
+          for await (const chunk of incoming)
+            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+          if (!incoming.complete) throw new Error('Incomplete provider response');
+          let bytes = Buffer.concat(chunks);
+          const encoding = String(incoming.headers['content-encoding'] ?? 'identity').toLowerCase();
+          if (encoding === 'gzip') bytes = gunzipSync(bytes);
+          else if (encoding === 'deflate') bytes = inflateSync(bytes);
+          else if (encoding === 'br') bytes = brotliDecompressSync(bytes);
+          else if (encoding !== 'identity') throw new Error('Unsupported provider encoding');
+          return JSON.parse(bytes.toString('utf8')) as unknown;
+        },
+      },
+    };
+  } catch (error) {
+    agent.destroy();
+    throw error;
+  }
 }
 
 /** One explicit read-only request. No automatic retries, logging, or model invocation. */
 export async function fetchGithubHot(options: GithubHotOptions = {}): Promise<GithubHotSnapshot> {
-  const apiKey = (options.env ?? process.env).XXAPI_ACCESS_KEY?.trim();
+  const env = options.env ?? process.env;
+  const apiKey = env.XXAPI_ACCESS_KEY?.trim();
   if (!apiKey) throw new GithubHotError('XXAPI_KEY_MISSING', '缺少 XXAPI_ACCESS_KEY，未发起请求。');
   const timeoutMs = options.timeoutMs ?? 15_000;
   if (/\s/.test(apiKey) || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000)
@@ -114,6 +195,7 @@ export async function fetchGithubHot(options: GithubHotOptions = {}): Promise<Gi
     throw new GithubHotError('XXAPI_CANCELLED', 'GitHub 热榜请求已取消。');
 
   const controller = new AbortController();
+  let closeTransport: (() => void) | undefined;
   let cancelled: GithubHotError | undefined;
   let rejectStopped: (error: GithubHotError) => void = () => {};
   const stopped = new Promise<never>((_, reject) => {
@@ -132,14 +214,21 @@ export async function fetchGithubHot(options: GithubHotOptions = {}): Promise<Gi
   }, timeoutMs);
   try {
     const request = async (): Promise<GithubHotSnapshot> => {
-      const response = await (options.fetch ?? globalThis.fetch)(GITHUB_HOT_API_URL, {
-        method: 'GET',
-        headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
-        // The credential is only ever sent to the fixed provider endpoint.
-        redirect: 'error',
-        cache: 'no-store',
-        signal: controller.signal,
-      });
+      const proxy = env.AGENT_EGRESS_PROXY?.trim();
+      let response: Pick<Response, 'ok' | 'status' | 'json'>;
+      if (!options.fetch && proxy && !options.bypassProxy) {
+        const transport = await fetchThroughPinnedProxy(proxy, apiKey, controller.signal);
+        closeTransport = transport.close;
+        response = transport.response;
+      } else
+        response = await (options.fetch ?? globalThis.fetch)(GITHUB_HOT_API_URL, {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
+          // The credential is only ever sent to the fixed provider endpoint.
+          redirect: 'error',
+          cache: 'no-store',
+          signal: controller.signal,
+        });
       if (controller.signal.aborted) throw cancelled;
       if (!response.ok)
         throw new GithubHotError(
@@ -170,5 +259,6 @@ export async function fetchGithubHot(options: GithubHotOptions = {}): Promise<Gi
   } finally {
     clearTimeout(timer);
     options.signal?.removeEventListener('abort', cancel);
+    closeTransport?.();
   }
 }

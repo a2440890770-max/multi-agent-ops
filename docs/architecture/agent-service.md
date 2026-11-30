@@ -1,6 +1,12 @@
 # 后端与独立 Agent 服务
 
-> 2026-11-10 实现更新：后端 → Agent 服务 → Supervisor → 原生 Research 分派、一次性授权消费、网页登记、报告采用及最小页面已接线并完成离线验收。实际 `.env`、业务库和付费调用未动；默认关闭。见[执行链验收及启用方案](../acceptance/d9-backend-agent-pr-2026-11-10.md)。下文未实现描述保留为此前阶段记录。
+> 2026-11-18：仓库研究的 DSH 子会话增加 Graphify 代码索引、`repository_graph` 和显式加载的 `graphify-repository` skill。Research 父角色的 Skill 目录保持原有范围。配置、预算与对照方法见 [Graphify 接入说明](graphify-dsh.md)。
+
+> 2026-11-17 当前状态：Research 活动 Skill 只有 video-content-extraction 1.0.0；README 技术分析使用宿主内置精简说明，仓库取证由 DSH 通过宿主工具完成并受冻结授权与预算控制。github-repository-analyzer 仅保留用于读取历史报告。github-project-research、research-summarizer 已退役。Research 返回已登记资料和校验后的分析结果，媒体下载→音频提取→Whisper 转写链路保持不变，结束状态仍为 ready_for_extraction。以下 2026-11-13 及更早的状态段落为历史记录。
+
+> 2026-11-12 运行链更新：Research 后自动进入 Content → Review；只修订阻断问题，最多三次。已接通原生子 Agent 分派、后端提交、Review 按需经验查询、逐版历史与人工批准页面。采用逐步骤冻结输入和独立 SDK 会话；下文“未接入/无工具”说明保留为早期阶段记录。本机业务库已应用 0025（26 项已应用、0 项待应用）；其他环境仍需迁移，尚未进行付费模型验收。见[实现与离线验收](../acceptance/content-review-execution-2026-11-12.md)。
+
+> 2026-11-10 实现更新：后端 → Agent 服务 → Supervisor → 原生 Research 分派、一次性授权消费、网页登记、报告采用及最小页面已接线并完成离线验收。实际 `.env`、业务库和付费调用未动；默认关闭。见[执行链验收及启用方案](../acceptance/d9-research-execution-2026-11-10.md)。下文未实现描述保留为此前阶段记录。
 
 2026-11-09。当前批次范围由用户确认为：先接通 Supervisor 的真实澄清和等待选题；Research 随后接入。数据库保持既有 `0014` 结构，没有新增或修改迁移。
 
@@ -62,9 +68,11 @@ sequenceDiagram
 
 一次 `runSupervisor()` 会话计一条模型调用，汇总 SDK 的模型用量后结算一次；本阶段 Research 未启用。热榜单独记一条只读调用，供应商费用标记未知，不虚构成免费。内部事件不再次计模型费用。既有每步骤最多一个 running call 的索引保持不变。
 
-模型调用前按冻结的版本化人民币单价及任务剩余额度预占 Token 和费用；输入/输出单价的最大值用于保守预占，返回后按配置单价结算会话用量，包含缓存输入 Token。该金额是配置口径的估算，不是供应商账单；SDK 美元估算独立保存，不换算成人民币。失败、取消或用量未知保留预占，不清零；费用和调用预算跨人工重试保留。
+2026-11-13 起，任务和 Agent 会话不设置 Token、人民币费用或 SDK 美元预算硬限制。`maxTokens`、`maxCostMicrosCny`、`maxSessionTokens`、`maxTotalTokens`、`maxBudgetUsd` 在新配置中为 `null`；为读取历史记录仍兼容旧数值，但执行和重新授权时不再用于拦截，不通过极大数值模拟“无限”。
 
-观测用量达到 Token 预占时会停止后续请求。当前模型响应可能先消耗再被观测，无法宣称这是供应商级的绝对消费硬上限；超出声明上界时后端记录超额并结束尝试。SDK 美元预算也属于 SDK 估算约束。
+模型会话不再发送 SDK 的 `maxBudgetUsd` 或根据累计 Token 中断，也不再因实际用量超过预占额而失败。Token 观测及版本化人民币计价继续记录，包括缓存输入。已知用量按实际值结算，未知用量保留 unknown 标记；新生产模型调用不以虚拟预占额充当已知消费，已有历史记账不清零。SDK 美元估算独立保存，不换算为人民币。
+
+调用次数上限、超时、租约、取消、执行轮数、格式纠正次数和单次输出长度仍按原配置执行。
 
 HTTP、热榜工具及执行器不自动重发；agent attempt 的技术重试次数固定为零。SDK 关闭网络重试和模型/拒绝/非流式回退。失败会记录并交由人工处理，不切换供应商或恢复会话。正常的多轮协调、结构化输出纠正可能包含多次模型请求，不等同于“一次 API 请求”。
 
@@ -74,7 +82,7 @@ HTTP、热榜工具及执行器不自动重发；agent attempt 的技术重试�
 
 1. 后端和 Agent 使用同一 `AGENT_SERVICE_TOKEN`，为本机生成的 32 字节随机密钥、64 位十六进制编码；不要复用登录密钥。
 2. 正确设置 `AGENT_BASE_URL` 与 `BACKEND_INTERNAL_BASE_URL`，默认本机端口分别为 3002 / 3001。
-3. Agent 配置官方 `DEEPSEEK_API_KEY`；后端冻结的 `TASK_MODEL_PRICING_VERSION`、输入/输出人民币单价，以及 `AGENT_SESSION_MAX_BUDGET_USD` 必须显式提供。费用口径不能由代码猜测。
+3. Agent 配置 `OPENCODE_API_KEY`（唯一模型出口为 OpenCode Go）；后端冻结的 `TASK_MODEL_PRICING_VERSION`、输入/输出人民币单价必须显式提供（仅用于记录费用）。费用口径不能由代码猜测。
 4. `TASK_EXECUTOR_MODE=agent`。生产依旧禁止 mock；默认模式不变。
 5. 启动两个独立服务后，用户从页面明确启动任务。缺配置时显式拒绝启用，不替换成模拟结果。
 

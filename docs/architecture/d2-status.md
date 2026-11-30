@@ -2,18 +2,18 @@
 
 原始记录日期：2026-10-27（Asia/Shanghai）；选型更新日期：2026-10-28。
 
-当前基线见[最终七项技术选型](stack-decisions.md)。模型和搜索配置保持不变；下表的 Ollama/独立记忆实例结果为历史证据。现已改为 OpenAI text-embedding-3-small / 1536 维及共享 PostgreSQL 实例中的独立记忆数据库；代码和不付费检查不代替新配置的真实嵌入、中文召回及恢复验收。D3 已实现 Session 登录、前端身份恢复及业务接口权限校验，业务 Memory Manager 仍未实现。D3 已补充 Drizzle 业务表定义、初始 SQL 和已有表基线接管，见[迁移说明](../../backend/drizzle/README.md)；表结构就绪不代表业务持久化接口已实现。本阶段尚未全部完成，不能将技术验证入口描述为业务工作流已实现。
+当前基线见[最终七项技术选型](stack-decisions.md)。模型出口已统一改为 OpenCode Go，原 DeepSeek 官方直连与搜索验证入口已移除；下表的 Ollama/独立记忆实例结果为历史证据。现已改为 OpenAI text-embedding-3-small / 1536 维及共享 PostgreSQL 实例中的独立记忆数据库；代码和不付费检查不代替新配置的真实嵌入、中文召回及恢复验收。D3 已实现 Session 登录、前端身份恢复及业务接口权限校验，业务 Memory Manager 仍未实现。D3 已补充 Drizzle 业务表定义、初始 SQL 和已有表基线接管，见[迁移说明](../../backend/drizzle/README.md)；表结构就绪不代表业务持久化接口已实现。本阶段尚未全部完成，不能将技术验证入口描述为业务工作流已实现。
 
 ## 历史已验证范围（不可跨配置沿用）
 
-| 能力                     | 验证方式与结果                                                                                                             | 实现边界                                                      |
-| ------------------------ | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| 模型最小调用与结构化输出 | Claude Agent SDK 0.3.311 → DeepSeek 官方 deepseek-flash；SDK structured_output、Zod Schema、随机校验值与计算结果均通过     | 不把普通 JSON 文本或 HTTP 成功当作结构化验收通过              |
-| 只读搜索及来源核对       | 真实 WebSearch/WebFetch；独立访问最终来源核对引用、接口地址与模型名；正向通过                                              | 当前仅验证 DeepSeek 官方文档问题，不代表任意业务搜索已实现    |
-| 搜索拒绝                 | hook 真实禁止搜索后退出 1，expectedFailureObserved=true                                                                    | 无搜索证据时不得以模型记忆或自行生成的网址冒充成功            |
-| Mem0、pgvector 与历史    | Mem0 OSS 3.3.1 内嵌 Agent；本机 nomic-embed-text 生成 768 维向量；真实写入、语义检索、范围隔离、独立 SQL/SQLite 检查均通过 | 合成输入，infer:false；未验证 Mem0 原生自动提取或业务记忆治理 |
-| 持久化                   | 新进程读取，及 PostgreSQL 容器重建后再次以新进程读取，记忆和 SQLite ADD 历史均保留                                         | 部署备份需同时覆盖 PostgreSQL 卷和 SQLite 文件                |
-| 错误维度                 | 旧配置下将 768 错配为 1536 时真实命令退出 1，未继续初始化客户端或写入向量                                                  | 嵌入模型、维度、实际模型摘要按集合锁定                        |
+| 能力                             | 验证方式与结果                                                                                                             | 实现边界                                                      |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| 模型最小调用与结构化输出（历史） | Claude Agent SDK 0.3.311 → DeepSeek 官方 deepseek-flash；SDK structured_output、Zod Schema、随机校验值与计算结果均通过     | 历史证据；当前以 OpenCode Go 重新验证为准                     |
+| 只读搜索及来源核对（历史）       | 真实 WebSearch/WebFetch；独立访问最终来源核对引用、接口地址与模型名；正向通过                                              | 验证脚本随官方直连一起移除，不代表任意业务搜索已实现          |
+| 搜索拒绝（历史）                 | hook 真实禁止搜索后退出 1，expectedFailureObserved=true                                                                    | 验证脚本已移除                                                |
+| Mem0、pgvector 与历史            | Mem0 OSS 3.3.1 内嵌 Agent；本机 nomic-embed-text 生成 768 维向量；真实写入、语义检索、范围隔离、独立 SQL/SQLite 检查均通过 | 合成输入，infer:false；未验证 Mem0 原生自动提取或业务记忆治理 |
+| 持久化                           | 新进程读取，及 PostgreSQL 容器重建后再次以新进程读取，记忆和 SQLite ADD 历史均保留                                         | 部署备份需同时覆盖 PostgreSQL 卷和 SQLite 文件                |
+| 错误维度                         | 旧配置下将 768 错配为 1536 时真实命令退出 1，未继续初始化客户端或写入向量                                                  | 嵌入模型、维度、实际模型摘要按集合锁定                        |
 
 当日已保存的本地成功证据时间：结构化输出 17:39、只读搜索 19:14、Mem0 完整持久化验证 19:47。原始本地报告可能含会话标识和本机路径，不纳入 Git；本记录保留实际验证方法、结果及限制，不以本地单元测试代替外部接通证据。
 
@@ -40,8 +40,6 @@
 npm ci
 npm run check
 npm run model:verify
-npm run search:verify
-npm run search:verify -- --deny-search
 npm run memory:setup
 npm run memory:check
 npm run memory:verify
@@ -49,8 +47,7 @@ npm run memory:verify
 CONFIRM_SHARED_DB_RECREATE=1 npm run memory:verify -- --recreate-db
 ```
 
-模型和搜索真实命令需本地 DEEPSEEK_API_KEY 并产生相应服务费用；搜索负向命令预期退出 1，错误维度也预期退出 1。记忆真实验证另需 OPENAI_API_KEY 并产生嵌入费用；历史错误维度测试应在新配置下改用 768 维作为反例。真实命令报告默认写入 Git 忽略的 artifacts/ 子目录，已有报告不会覆盖。普通启动保持原有健康检查行为，不自动执行任务、发布或记忆提取。
+模型真实命令需本地 OPENCODE_API_KEY 并产生相应服务费用；错误维度预期退出 1。记忆真实验证另需 OPENAI_API_KEY 并产生嵌入费用；历史错误维度测试应在新配置下改用 768 维作为反例。真实命令报告默认写入 Git 忽略的 artifacts/ 子目录，已有报告不会覆盖。普通启动保持原有健康检查行为，不自动执行任务、发布或记忆提取。
 
-- [模型配置与结构化输出](deepseek-model.md)
-- [只读搜索验证](search-verification.md)
+- [模型配置与结构化输出](model-access.md)
 - [Mem0 接入与持久化](memory.md)

@@ -1,4 +1,9 @@
 import { z } from 'zod';
+import { REPOSITORY_TOOLS, RepositorySnapshotSchema } from './repository-analysis.js';
+import { RESEARCH_PRODUCTION_MEDIA_TOOLS } from '../research-skills.js';
+import { FetchVideoResultSchema } from './fetch-video.js';
+import { ExtractAudioResultSchema } from './extract-audio.js';
+import { TranscribeAudioResultSchema } from './transcribe-audio.js';
 import {
   ExecutionRefSchema,
   ResearchMaterialSchema,
@@ -28,7 +33,12 @@ export const OfficialSiteGrantSchema = z.strictObject({
 export const ResearchWebCallSchema = z.strictObject({
   id,
   toolUseId: id,
-  toolName: z.enum(['WebSearch', 'WebFetch']),
+  toolName: z.enum([
+    'WebSearch',
+    'WebFetch',
+    ...RESEARCH_PRODUCTION_MEDIA_TOOLS,
+    ...REPOSITORY_TOOLS,
+  ]),
   query: z.string().nullable(),
   site: ResearchSiteSchema.nullable(),
   sourceId: id.nullable(),
@@ -41,14 +51,24 @@ export const ResearchWebCallSchema = z.strictObject({
   sdkNetworkAttempts: z.literal('unobserved'),
   sourceIds: z.array(id),
   materialIds: z.array(id),
+  mediaResult: z
+    .union([FetchVideoResultSchema, ExtractAudioResultSchema, TranscribeAudioResultSchema])
+    .optional(),
 });
 export const ResearchWebSnapshotSchema = z.strictObject({
   schemaVersion: z.literal('1.0'),
   execution: ExecutionRefSchema,
   authorizationId: id,
   selectedProject: SelectedProjectSchema,
+  repositorySnapshot: RepositorySnapshotSchema.optional(),
   policy: z.strictObject({
-    version: z.literal('research-web-d9-v1'),
+    version: z.enum([
+      'research-web-d9-v1',
+      'research-web-readme-v2',
+      'research-web-followup-v3',
+      'research-media-v4',
+      'research-repository-v5',
+    ]),
     config: ResearchWebConfigSchema,
     officialSites: z.array(OfficialSiteGrantSchema),
   }),
@@ -63,7 +83,14 @@ export const ResearchWebSnapshotSchema = z.strictObject({
   materials: z.array(
     z.strictObject({
       material: ResearchMaterialSchema,
-      method: z.enum(['provided', 'search_snippet', 'sdk_processed', 'independent_body']),
+      method: z.enum([
+        'repository_read',
+        'provided',
+        'search_snippet',
+        'sdk_processed',
+        'independent_body',
+        'local_transcription',
+      ]),
       contentSha256: id,
       responseSha256: id.nullable(),
       finalUrl: z.url().nullable(),
@@ -71,6 +98,7 @@ export const ResearchWebSnapshotSchema = z.strictObject({
       toolUseId: id.nullable(),
       extractionVersion: id,
       textOffset: z.int().nonnegative().nullable(),
+      contentKind: z.enum(['text', 'mixed', 'video']).optional(),
     }),
   ),
   calls: z.array(ResearchWebCallSchema),

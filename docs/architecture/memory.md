@@ -1,5 +1,9 @@
 # Mem0 内嵌接入与共享 PostgreSQL
 
+2026-11-12：已将私有查询的引用持久化、未人工批准的整轮撤销及旧稿/批准拦截接入源码，保留撤销前已人工批准原版本的发布资格。用户明确将真实 Content/Review 运行链留待另行实施，当前仅记录 `pending_runtime`，不宣称已自动重跑。新增业务迁移 0024 待部署。详见 [引用与撤销验收](../acceptance/d12-memory-context-2026-11-12.md)。下文早期关于引用和撤销尚未接通的说明以本条为准。
+
+2026-11-11：业务治理、写入/状态管理、事件触发同步恢复及 P0-5 私有受控检索已实现。下文“Memory Manager 尚未实现”为初始基础设施说明；当前范围以 [受控检索验收](../acceptance/d12-memory-query-2026-11-11.md) 和其引用的治理验收为准。查询入口在隔离进程中使用同一官方 OpenAI 模型及 1536 维，通过公开自定义 embedder 关闭客户端重试，由后端统一执行最多一次搜索重试。Content/Review 真实运行及正式上下文组装尚未接入。
+
 当前基线见 [最终七项技术选型](stack-decisions.md)。2026-10-28 起使用 OpenAI 官方嵌入和同实例独立记忆数据库；2026-10-27 的 Ollama/独立实例报告保留为历史证据，不代表新方案的真实 API 验收。
 
 ## 组件与职责
@@ -25,7 +29,7 @@ npm run memory:check
 
 `env:setup` 生成不覆盖已有文件的私有 `.env`，启动共享 PostgreSQL，创建独立业务角色和数据库。`memory:setup` 创建私有 `.env.memory`、随机记忆密码，并在同一 PostgreSQL 服务中创建记忆数据库、非超级用户和 `vector` 扩展；此步骤不调用外部 API。
 
-在 `.env` 或进程环境中设置 `OPENAI_API_KEY` 和已有 `DEEPSEEK_API_KEY`。不使用 `VITE_*` 保存服务端凭据。`.env.memory` 不包含 OpenAI Key；进程环境优先于文件。普通启动、检查和 CI 不发起嵌入、模型或搜索调用。
+在 `.env` 或进程环境中设置 `OPENAI_API_KEY` 和已有 `OPENCODE_API_KEY`。不使用 `VITE_*` 保存服务端凭据。`.env.memory` 不包含 OpenAI Key；进程环境优先于文件。普通启动、检查和 CI 不发起嵌入、模型或搜索调用。
 
 ```sh
 npm run memory:verify

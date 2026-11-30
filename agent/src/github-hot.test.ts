@@ -1,10 +1,47 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { fetchGithubHot, GithubHotError, GITHUB_HOT_API_URL } from './index.js';
+import https from 'node:https';
+import { createServer, type IncomingMessage } from 'node:http';
+import { EventEmitter } from 'node:events';
+import { Readable } from 'node:stream';
+import { gzipSync } from 'node:zlib';
+import type { Socket } from 'node:net';
+import { fetchGithubHot, parseGithubHot, GithubHotError, GITHUB_HOT_API_URL } from './index.js';
+import type { GithubHotSnapshot } from './index.js';
 
 const env = { XXAPI_ACCESS_KEY: 'offline-fixture-key' };
 const errorCode = (code: string) => (error: unknown) =>
   error instanceof GithubHotError && error.code === code;
+
+test('XXAPI 非成功业务码与响应格式错误区分，失败空数组不能当成正常空榜单', () => {
+  const snapshot = (data: unknown): GithubHotSnapshot => ({
+    provider: 'xxapi' as const,
+    requestUrl: GITHUB_HOT_API_URL,
+    fetchedAt: new Date().toISOString(),
+    data,
+  });
+  for (const code of [-2, 401, 429, 500]) {
+    assert.throws(
+      () =>
+        parseGithubHot(
+          snapshot({ code, msg: `private-provider-body ${env.XXAPI_ACCESS_KEY}`, data: [] }),
+        ),
+      (error: unknown) => {
+        assert.ok(error instanceof GithubHotError);
+        assert.equal(error.code, 'XXAPI_BUSINESS_ERROR');
+        assert.ok(!error.message.includes('private'));
+        assert.ok(!error.message.includes(env.XXAPI_ACCESS_KEY));
+        return true;
+      },
+    );
+  }
+  for (const data of [1, {}, { code: '-2', data: [] }, { code: 200, data: null }])
+    assert.throws(
+      () => parseGithubHot(snapshot(data)),
+      errorCode('XXAPI_BUSINESS_RESPONSE_INVALID'),
+    );
+  assert.equal(parseGithubHot(snapshot({ code: 200, data: [] })).list.items.length, 0);
+});
 
 test('GitHub 热榜以固定地址和 Bearer 头请求，原样保留成功标记 1', async () => {
   let calls = 0;
@@ -122,4 +159,87 @@ test('调用前取消不发请求，运行中取消和超时不采用迟到结�
   const pending = fetchGithubHot({ env, signal: controller.signal, fetch: slow });
   controller.abort();
   await assert.rejects(pending, errorCode('XXAPI_CANCELLED'));
+});
+
+test('XXAPI 显式代理覆盖继承的 NO_PROXY，CONNECT 不泄露供应商密钥且失败不重试', async (t) => {
+  const proxy = createServer();
+  const sockets = new Set<Socket>();
+  proxy.on('connection', (socket) => {
+    sockets.add(socket);
+    socket.once('close', () => sockets.delete(socket));
+  });
+  let connects = 0;
+  proxy.on('connect', (request, socket) => {
+    connects++;
+    assert.equal(request.url, 'v2.xxapi.cn:443');
+    assert.equal(request.headers.authorization, undefined);
+    assert.ok(!JSON.stringify(request.headers).includes(env.XXAPI_ACCESS_KEY));
+    socket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
+  });
+  await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    for (const socket of sockets) socket.destroy();
+    await new Promise<void>((resolve) => proxy.close(() => resolve()));
+  });
+  const address = proxy.address();
+  assert.ok(address && typeof address !== 'string');
+  await assert.rejects(
+    fetchGithubHot({
+      env: { ...env, AGENT_EGRESS_PROXY: `http://127.0.0.1:${address.port}`, NO_PROXY: '*' },
+      timeoutMs: 1000,
+    }),
+    errorCode('XXAPI_NETWORK_ERROR'),
+  );
+  assert.equal(connects, 1);
+});
+
+test('显式代理请求仍只向固定 HTTPS 端点发送 Bearer，支持压缩 JSON 并保持数据原样', async (t) => {
+  let calls = 0;
+  t.mock.method(https, 'request', ((_url, options, respond) => {
+    calls++;
+    assert.equal(_url, GITHUB_HOT_API_URL);
+    assert.equal(options.method, 'GET');
+    const headers = new Headers(options.headers as Record<string, string>);
+    assert.equal(headers.get('Authorization'), `Bearer ${env.XXAPI_ACCESS_KEY}`);
+    assert.equal(headers.get('Proxy-Authorization'), null);
+    const request = new EventEmitter() as EventEmitter & { end(): void };
+    request.end = () => {
+      const response = Readable.from([
+        gzipSync(JSON.stringify({ providerField: '原始内容' })),
+      ]) as IncomingMessage;
+      response.statusCode = 200;
+      response.headers = { 'content-encoding': 'gzip' };
+      response.complete = true;
+      assert.ok(respond);
+      queueMicrotask(() => respond!(response));
+    };
+    return request;
+  }) as typeof https.request);
+  const result = await fetchGithubHot({
+    env: { ...env, AGENT_EGRESS_PROXY: 'http://127.0.0.1:12450' },
+  });
+  assert.deepEqual(result.data, { providerField: '原始内容' });
+  assert.equal(calls, 1);
+});
+
+test('代理分支收到重定向时不跟随带密钥请求', async (t) => {
+  let calls = 0;
+  t.mock.method(https, 'request', ((_url, _options, respond) => {
+    calls++;
+    const request = new EventEmitter() as EventEmitter & { end(): void };
+    request.end = () => {
+      const response = Readable.from([]) as IncomingMessage;
+      response.statusCode = 302;
+      response.headers = { location: 'https://other.invalid/steal' };
+      response.complete = true;
+      assert.ok(respond);
+      queueMicrotask(() => respond!(response));
+    };
+    return request;
+  }) as typeof https.request);
+  await assert.rejects(
+    fetchGithubHot({ env: { ...env, AGENT_EGRESS_PROXY: 'http://127.0.0.1:12450' } }),
+    errorCode('XXAPI_HTTP_ERROR'),
+  );
+  assert.equal(calls, 1);
 });

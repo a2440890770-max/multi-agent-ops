@@ -3,7 +3,6 @@ import type {
   AccountRegistration,
   Approval,
   AuditEvent,
-  BlindItem,
   ConfigVersion,
   ContentVersion,
   Experiment,
@@ -11,6 +10,8 @@ import type {
   Member,
   Memory,
   MemorySyncJob,
+  MemoryVersion,
+  GovernedMemorySearch,
   PublishOperation,
   Reflection,
   ReviewCycle,
@@ -27,6 +28,8 @@ import type { ApiError, Page, SaveContentResult, ResearchCommandResult } from '.
 
 /** OpenAPI response schemas are generated from this map; do not duplicate DTOs in the backend. */
 export interface ResponseModels {
+  BrowserPublication: import('./browser-publication.js').BrowserPublicationView;
+  BrowserSession: import('./browser-session.js').BrowserSessionView;
   Session: Session;
   Logout: { signedOut: true };
   Member: Member;
@@ -44,14 +47,14 @@ export interface ResponseModels {
   Tasks: Page<TaskSummary>;
   SaveContent: SaveContentResult;
   ResearchCommand: ResearchCommandResult;
-  ResearchResult: import('./schemas/research.js').ResearchAcceptedResult;
+  ResearchResult: import('./schemas/research-extraction.js').ResearchReadResult;
   ResearchResults: Page<{
     id: string;
     attemptId: string;
     version: number;
     parentResultId: string | null;
     status: 'completed' | 'partial';
-    summary: string;
+    materialCount: number;
     createdAt: string;
   }>;
   ResearchSubmission: {
@@ -81,8 +84,17 @@ export interface ResponseModels {
   Publication: { operation: PublishOperation; task: TaskDetail };
   Publications: Page<PublishOperation>;
   Memory: Memory;
+  MemoryIndexCheck: { queuedCount: number };
+  PreferenceSuggestions: import('./schemas/memory-write.js').PreferenceSuggestions;
   Memories: Page<Memory>;
-  MemoryMutation: { memory: Memory; syncJob: MemorySyncJob };
+  TaskMemoryContext: import('./domain.js').TaskMemoryContext;
+  MemoryVersions: Page<MemoryVersion>;
+  MemorySearch: GovernedMemorySearch;
+  WorkingMemory: {
+    taskId: string;
+    references: { kind: string; id: string; version: number | null; valid: boolean }[];
+  };
+  MemoryMutation: { memory: Memory; syncJob: MemorySyncJob | null };
   ConfirmedMemory: { candidate: Memory; confirmed: Memory; syncJob: MemorySyncJob };
   SyncJobs: Page<MemorySyncJob>;
   SyncJob: MemorySyncJob;
@@ -91,8 +103,6 @@ export interface ResponseModels {
   Config: ConfigVersion;
   Experiments: Page<Experiment>;
   Experiment: Experiment;
-  BlindItem: { item: BlindItem | null; remaining: number };
-  BlindScore: { id: string; itemId: string; submittedAt: string };
   History: {
     attempts: ExecutionAttempt[];
     calls?: ExecutionCall[];

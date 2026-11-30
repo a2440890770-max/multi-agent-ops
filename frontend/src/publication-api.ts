@@ -31,8 +31,10 @@ export function validPublication(v: unknown, taskId: string): v is PublishOperat
     object(account) &&
     account.id === v.accountId &&
     typeof account.displayName === 'string' &&
+    typeof account.platform === 'string' &&
+    ['douyin', 'legacy_weibo', 'weibo'].includes(account.platform) &&
     typeof account.platformAccountId === 'string' &&
-    /^[1-9][0-9]{0,19}$/.test(account.platformAccountId) &&
+    /^[A-Za-z0-9_-]{1,128}$/.test(account.platformAccountId) &&
     object(approval) &&
     approval.taskId === taskId &&
     typeof approval.id === 'string' &&
@@ -51,7 +53,7 @@ export function validPublication(v: unknown, taskId: string): v is PublishOperat
         d.id === v.currentDispatchId &&
         d.operationId === v.id &&
         d.approvalId === approval.id &&
-        ['manual', 'official_api'].includes(d.channel as string),
+        ['manual', 'official_api', 'browser'].includes(d.channel as string),
     ) &&
     Array.isArray(v.verifications)
   );

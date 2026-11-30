@@ -1,72 +1,341 @@
 # 接口逐项参考（生成文件）
 
-由 shared 契约生成；运行 `npm run contract:generate` 更新。通用权限、错误、超时与审计规则见 [接口契约说明](api-contract.md)。已实现 Session、任务保存/查询、模拟执行和真实 Supervisor 热榜/澄清/等待选题。D9 三个研究命令已实现共享契约与原子事务；Research 执行链与报告查询已接线并离线验证；未显式启用时返回 503，无业务写入。Supervisor 已验证真实结构化输出；Research 供应商链路尚待真实验收。202 只表示接受排队，不代表研究完成。其他未实现业务返回 501。
+由 shared 契约生成；运行 `npm run contract:generate` 更新。通用权限、错误、超时与审计规则见 [接口契约说明](api-contract.md)。已实现 Session、任务保存/查询、模拟执行和真实 Supervisor 热榜/澄清/等待选题。D9 三个研究命令已实现共享契约与原子事务；Research 执行链、报告查询与最小页面已接线并离线验证；未显式启用时返回 503，无业务写入。真实付费联调待确认。202 只表示接受排队，不代表研究完成。其他未实现业务返回 501。
 
-| 操作 ID                             | 方法与路径                                                         | 用途                                                                 |
-| ----------------------------------- | ------------------------------------------------------------------ | -------------------------------------------------------------------- |
-| login                               | POST /api/v1/auth/login                                            | [成员登录](#login)                                                   |
-| logout                              | POST /api/v1/auth/logout                                           | [退出并撤销当前会话](#logout)                                        |
-| getMe                               | GET /api/v1/auth/me                                                | [当前成员与权限](#getme)                                             |
-| listMembers                         | GET /api/v1/members                                                | [查询团队成员](#listmembers)                                         |
-| updateMember                        | PATCH /api/v1/members/:memberId                                    | [修改成员角色或状态](#updatemember)                                  |
-| getAccount                          | GET /api/v1/accounts/:accountId                                    | [账号及授权摘要](#getaccount)                                        |
-| authorizeAccount                    | POST /api/v1/accounts/:accountId/authorization-sessions            | [创建官方账号授权会话](#authorizeaccount)                            |
-| getAccountRegistration              | GET /api/v1/account-registration                                   | [读取团队目标微博账号登记](#getaccountregistration)                  |
-| registerAccount                     | PUT /api/v1/account-registration                                   | [登记目标微博账号与人工操作资格](#registeraccount)                   |
-| getManualPublicationEntry           | GET /api/v1/tasks/:taskId/manual-publication-entry                 | [核对人工发布入口的目标账号与已批准版本](#getmanualpublicationentry) |
-| createTask                          | POST /api/v1/tasks                                                 | [创建草稿任务，不自动执行](#createtask)                              |
-| listTasks                           | GET /api/v1/tasks                                                  | [分页查询任务及四维状态](#listtasks)                                 |
-| getTask                             | GET /api/v1/tasks/:taskId                                          | [任务详情、锁与操作资格](#gettask)                                   |
-| taskHistory                         | GET /api/v1/tasks/:taskId/history                                  | [执行步骤、尝试与审计](#taskhistory)                                 |
-| clarifyTask                         | POST /api/v1/tasks/:taskId/clarifications                          | [答复当前尝试的澄清问题](#clarifytask)                               |
-| startTask                           | POST /api/v1/tasks/:taskId/attempts                                | [首次启动完整执行](#starttask)                                       |
-| stopAttempt                         | POST /api/v1/tasks/:taskId/attempts/:attemptId/stop                | [停止本次执行以便编辑](#stopattempt)                                 |
-| retryTask                           | POST /api/v1/tasks/:taskId/attempt-retries                         | [重新执行或显式重启已终止任务](#retrytask)                           |
-| selectProjectAndAuthorizeResearch   | POST /api/v1/tasks/:taskId/project-selection                       | [选定项目并授权初次研究](#selectprojectandauthorizeresearch)         |
-| listResearchResults                 | GET /api/v1/tasks/:taskId/research-results                         | [查看研究报告版本历史](#listresearchresults)                         |
-| getResearchResult                   | GET /api/v1/tasks/:taskId/research-results/:resultId               | [读取完整研究报告及证据](#getresearchresult)                         |
-| getResearchSubmission               | GET /api/v1/tasks/:taskId/research-submissions/:submissionId       | [查看已提交资料与补查授权范围](#getresearchsubmission)               |
-| retryResearchAndAuthorize           | POST /api/v1/tasks/:taskId/research-attempt-retries                | [新建尝试并重新授权研究](#retryresearchandauthorize)                 |
-| submitMaterialsAndAuthorizeResearch | POST /api/v1/tasks/:taskId/research-supplements                    | [提交可选资料并授权补查](#submitmaterialsandauthorizeresearch)       |
-| terminateTask                       | POST /api/v1/tasks/:taskId/terminate                               | [终止任务并阻止后续发布](#terminatetask)                             |
-| copyTask                            | POST /api/v1/tasks/:taskId/copies                                  | [复制为新任务](#copytask)                                            |
-| listContent                         | GET /api/v1/tasks/:taskId/content-versions                         | [内容版本历史](#listcontent)                                         |
-| getContent                          | GET /api/v1/tasks/:taskId/content-versions/:versionId              | [读取某个不可变版本](#getcontent)                                    |
-| compareContent                      | GET /api/v1/tasks/:taskId/content-comparison                       | [比较两个已保存版本](#comparecontent)                                |
-| saveContent                         | POST /api/v1/tasks/:taskId/content-versions                        | [保存新内容版本，不自动审核](#savecontent)                           |
-| submitReview                        | POST /api/v1/tasks/:taskId/reviews                                 | [手动提交当前版本审核](#submitreview)                                |
-| listReviews                         | GET /api/v1/tasks/:taskId/reviews                                  | [审核周期历史](#listreviews)                                         |
-| getReview                           | GET /api/v1/tasks/:taskId/reviews/:reviewId                        | [审核结果、阻断与评分来源](#getreview)                               |
-| stopReview                          | POST /api/v1/tasks/:taskId/reviews/:reviewId/stop                  | [取消人工审核](#stopreview)                                          |
-| decideReview                        | POST /api/v1/tasks/:taskId/reviews/:reviewId/decisions             | [人工裁决主观分歧](#decidereview)                                    |
-| listDecisions                       | GET /api/v1/tasks/:taskId/reviews/:reviewId/decisions              | [读取人工裁决历史](#listdecisions)                                   |
-| approveContent                      | POST /api/v1/tasks/:taskId/approvals                               | [批准指定版本，等待用户点击发布](#approvecontent)                    |
-| publishContent                      | POST /api/v1/tasks/:taskId/publications                            | [点击发布或创建人工交接](#publishcontent)                            |
-| listPublications                    | GET /api/v1/tasks/:taskId/publications                             | [发布操作历史](#listpublications)                                    |
-| getPublication                      | GET /api/v1/tasks/:taskId/publications/:operationId                | [读取稳定发布操作、发送及核实证据](#getpublication)                  |
-| backfillPublication                 | POST /api/v1/tasks/:taskId/publications/:operationId/backfills     | [人工交接回填或明确未发送](#backfillpublication)                     |
-| verifyPublication                   | POST /api/v1/tasks/:taskId/publications/:operationId/verifications | [追加人工核实，不发送文案](#verifypublication)                       |
-| retryPublication                    | POST /api/v1/tasks/:taskId/publications/:operationId/retries       | [明确失败后的人工重试](#retrypublication)                            |
-| listMemories                        | GET /api/v1/memories                                               | [按类型、用途、状态查询记忆](#listmemories)                          |
-| getMemory                           | GET /api/v1/memories/:memoryId                                     | [记忆详情与来源](#getmemory)                                         |
-| editMemory                          | PATCH /api/v1/memories/:memoryId                                   | [编辑记忆，创建新业务版本](#editmemory)                              |
-| setMemoryAvailability               | POST /api/v1/memories/:memoryId/availability                       | [明确禁用或启用记忆](#setmemoryavailability)                         |
-| deleteMemory                        | DELETE /api/v1/memories/:memoryId                                  | [删除记忆并立即停止召回](#deletememory)                              |
-| confirmMemory                       | POST /api/v1/memories/:memoryId/confirmations                      | [人工确认候选，创建独立已确认经验](#confirmmemory)                   |
-| listMemorySync                      | GET /api/v1/memories/:memoryId/sync-jobs                           | [受管同步/清理状态与失败范围](#listmemorysync)                       |
-| retryMemorySync                     | POST /api/v1/memories/:memoryId/sync-jobs/:jobId/retry             | [重试失败的同步/清理](#retrymemorysync)                              |
-| createReflection                    | POST /api/v1/tasks/:taskId/reflections                             | [手动触发复盘](#createreflection)                                    |
-| listReflections                     | GET /api/v1/tasks/:taskId/reflections                              | [复盘历史](#listreflections)                                         |
-| getReflection                       | GET /api/v1/tasks/:taskId/reflections/:reflectionId                | [证据、观察、假设与不确定性](#getreflection)                         |
-| retryReflection                     | POST /api/v1/tasks/:taskId/reflections/:reflectionId/retries       | [再次复盘，新建关联记录](#retryreflection)                           |
-| saveCandidate                       | POST /api/v1/tasks/:taskId/reflections/:reflectionId/candidates    | [把复盘建议保存为候选经验](#savecandidate)                           |
-| getConfig                           | GET /api/v1/config                                                 | [读取无密钥配置及版本](#getconfig)                                   |
-| updateConfig                        | PUT /api/v1/config                                                 | [保存完整配置新版本](#updateconfig)                                  |
-| listExperiments                     | GET /api/v1/experiments                                            | [离线实验摘要](#listexperiments)                                     |
-| runExperiment                       | POST /api/v1/experiments                                           | [运行已配置离线实验](#runexperiment)                                 |
-| getExperiment                       | GET /api/v1/experiments/:experimentId                              | [实验摘要及 Langfuse 链接](#getexperiment)                           |
-| nextBlindItem                       | GET /api/v1/experiments/:experimentId/blind-items/next             | [读取当前成员未评分的匿名样本](#nextblinditem)                       |
-| submitBlindScore                    | POST /api/v1/experiments/:experimentId/blind-scores                | [提交人工盲评](#submitblindscore)                                    |
+| 操作 ID                             | 方法与路径                                                         | 用途                                                                            |
+| ----------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------- |
+| getBrowserPublication               | GET /api/v1/tasks/:taskId/browser-publication                      | [读取图文发布准备和进度](#getbrowserpublication)                                |
+| uploadPublicationAsset              | POST /api/v1/tasks/:taskId/publication-assets                      | [上传原始成品图片（multipart：metadata JSON 与 file）](#uploadpublicationasset) |
+| orderPublicationAssets              | PUT /api/v1/tasks/:taskId/publication-assets/order                 | [排序或移除成品图片](#orderpublicationassets)                                   |
+| confirmPublicationPreview           | POST /api/v1/tasks/:taskId/publication-preview-confirmations       | [确认并冻结完整发布预览](#confirmpublicationpreview)                            |
+| createBrowserPublication            | POST /api/v1/tasks/:taskId/browser-publications                    | [显式授权并排队浏览器发布](#createbrowserpublication)                           |
+| commandBrowserPublication           | POST /api/v1/tasks/:taskId/browser-publication/commands            | [继续、核实、取消或显式重试原发送](#commandbrowserpublication)                  |
+| login                               | POST /api/v1/auth/login                                            | [成员登录](#login)                                                              |
+| logout                              | POST /api/v1/auth/logout                                           | [退出并撤销当前会话](#logout)                                                   |
+| getMe                               | GET /api/v1/auth/me                                                | [当前成员与权限](#getme)                                                        |
+| listMembers                         | GET /api/v1/members                                                | [查询团队成员](#listmembers)                                                    |
+| updateMember                        | PATCH /api/v1/members/:memberId                                    | [修改成员角色或状态](#updatemember)                                             |
+| getAccount                          | GET /api/v1/accounts/:accountId                                    | [账号及授权摘要](#getaccount)                                                   |
+| authorizeAccount                    | POST /api/v1/accounts/:accountId/authorization-sessions            | [创建官方账号授权会话](#authorizeaccount)                                       |
+| getBrowserSession                   | GET /api/v1/accounts/:accountId/browser-session                    | [读取本机发布浏览器状态](#getbrowsersession)                                    |
+| openBrowserSession                  | POST /api/v1/accounts/:accountId/browser-session/open              | [打开专用发布浏览器](#openbrowsersession)                                       |
+| closeBrowserSession                 | POST /api/v1/accounts/:accountId/browser-session/close             | [关闭专用发布浏览器](#closebrowsersession)                                      |
+| checkBrowserSession                 | POST /api/v1/accounts/:accountId/browser-session/check             | [检查当前浏览器登录状态](#checkbrowsersession)                                  |
+| getAccountRegistration              | GET /api/v1/account-registration                                   | [读取团队目标抖音账号登记](#getaccountregistration)                             |
+| registerAccount                     | PUT /api/v1/account-registration                                   | [登记抖音账号与人工操作资格](#registeraccount)                                  |
+| getManualPublicationEntry           | GET /api/v1/tasks/:taskId/manual-publication-entry                 | [核对人工发布入口的目标账号与已批准版本](#getmanualpublicationentry)            |
+| createTask                          | POST /api/v1/tasks                                                 | [创建草稿任务，不自动执行](#createtask)                                         |
+| listTasks                           | GET /api/v1/tasks                                                  | [分页查询任务及四维状态](#listtasks)                                            |
+| getTask                             | GET /api/v1/tasks/:taskId                                          | [任务详情、锁与操作资格](#gettask)                                              |
+| taskHistory                         | GET /api/v1/tasks/:taskId/history                                  | [执行步骤、尝试与审计](#taskhistory)                                            |
+| clarifyTask                         | POST /api/v1/tasks/:taskId/clarifications                          | [答复当前尝试的澄清问题](#clarifytask)                                          |
+| startTask                           | POST /api/v1/tasks/:taskId/attempts                                | [首次启动完整执行](#starttask)                                                  |
+| stopAttempt                         | POST /api/v1/tasks/:taskId/attempts/:attemptId/stop                | [停止本次执行以便编辑](#stopattempt)                                            |
+| retryTask                           | POST /api/v1/tasks/:taskId/attempt-retries                         | [从失败阶段继续或重新执行](#retrytask)                                          |
+| selectProjectAndAuthorizeResearch   | POST /api/v1/tasks/:taskId/project-selection                       | [选定项目并授权初次研究](#selectprojectandauthorizeresearch)                    |
+| listResearchResults                 | GET /api/v1/tasks/:taskId/research-results                         | [查看正文资料版本历史](#listresearchresults)                                    |
+| getResearchResult                   | GET /api/v1/tasks/:taskId/research-results/:resultId               | [读取完整正文资料及证据](#getresearchresult)                                    |
+| getResearchSubmission               | GET /api/v1/tasks/:taskId/research-submissions/:submissionId       | [查看已提交资料与补查授权范围](#getresearchsubmission)                          |
+| retryResearchAndAuthorize           | POST /api/v1/tasks/:taskId/research-attempt-retries                | [新建尝试并重新授权研究](#retryresearchandauthorize)                            |
+| submitMaterialsAndAuthorizeResearch | POST /api/v1/tasks/:taskId/research-supplements                    | [提交可选资料并授权补查](#submitmaterialsandauthorizeresearch)                  |
+| acceptResearchGapsAndContinue       | POST /api/v1/tasks/:taskId/research-gap-acceptances                | [接受剩余研究缺口并继续正文交接](#acceptresearchgapsandcontinue)                |
+| terminateTask                       | POST /api/v1/tasks/:taskId/terminate                               | [终止任务并阻止后续发布](#terminatetask)                                        |
+| copyTask                            | POST /api/v1/tasks/:taskId/copies                                  | [复制为新任务](#copytask)                                                       |
+| listContent                         | GET /api/v1/tasks/:taskId/content-versions                         | [内容版本历史](#listcontent)                                                    |
+| getContent                          | GET /api/v1/tasks/:taskId/content-versions/:versionId              | [读取某个不可变版本](#getcontent)                                               |
+| compareContent                      | GET /api/v1/tasks/:taskId/content-comparison                       | [比较两个已保存版本](#comparecontent)                                           |
+| saveContent                         | POST /api/v1/tasks/:taskId/content-versions                        | [保存新内容版本，不自动审核](#savecontent)                                      |
+| submitReview                        | POST /api/v1/tasks/:taskId/reviews                                 | [手动提交当前版本审核](#submitreview)                                           |
+| listReviews                         | GET /api/v1/tasks/:taskId/reviews                                  | [审核周期历史](#listreviews)                                                    |
+| getReview                           | GET /api/v1/tasks/:taskId/reviews/:reviewId                        | [审核结果、阻断与评分来源](#getreview)                                          |
+| stopReview                          | POST /api/v1/tasks/:taskId/reviews/:reviewId/stop                  | [取消人工审核](#stopreview)                                                     |
+| decideReview                        | POST /api/v1/tasks/:taskId/reviews/:reviewId/decisions             | [人工裁决主观分歧](#decidereview)                                               |
+| listDecisions                       | GET /api/v1/tasks/:taskId/reviews/:reviewId/decisions              | [读取人工裁决历史](#listdecisions)                                              |
+| approveContent                      | POST /api/v1/tasks/:taskId/approvals                               | [批准指定版本，等待用户点击发布](#approvecontent)                               |
+| publishContent                      | POST /api/v1/tasks/:taskId/publications                            | [点击发布或创建人工交接](#publishcontent)                                       |
+| listPublications                    | GET /api/v1/tasks/:taskId/publications                             | [发布操作历史](#listpublications)                                               |
+| getPublication                      | GET /api/v1/tasks/:taskId/publications/:operationId                | [读取稳定发布操作、发送及核实证据](#getpublication)                             |
+| backfillPublication                 | POST /api/v1/tasks/:taskId/publications/:operationId/backfills     | [人工交接回填或明确未发送](#backfillpublication)                                |
+| verifyPublication                   | POST /api/v1/tasks/:taskId/publications/:operationId/verifications | [追加人工核实，不发送文案](#verifypublication)                                  |
+| retryPublication                    | POST /api/v1/tasks/:taskId/publications/:operationId/retries       | [明确失败后的人工重试](#retrypublication)                                       |
+| getPreferenceSuggestions            | GET /api/v1/tasks/:taskId/preference-suggestions                   | [读取自动整理的账号偏好建议及来源原文](#getpreferencesuggestions)               |
+| checkMemoryIndexes                  | POST /api/v1/memories/index-checks                                 | [手动核对并恢复账号记忆索引](#checkmemoryindexes)                               |
+| createMemoryPreference              | POST /api/v1/memories/preferences                                  | [显式保存账号偏好](#creatememorypreference)                                     |
+| saveMemoryCandidate                 | POST /api/v1/tasks/:taskId/memory-candidates                       | [显式保存候选经验](#savememorycandidate)                                        |
+| searchMemories                      | POST /api/v1/memories/search                                       | [人工语义搜索有效已确认经验](#searchmemories)                                   |
+| listMemoryVersions                  | GET /api/v1/memories/:memoryId/versions                            | [查询记忆版本和确认历史](#listmemoryversions)                                   |
+| getTaskWorkingMemory                | GET /api/v1/tasks/:taskId/working-memory                           | [读取当前任务有效工作记忆](#gettaskworkingmemory)                               |
+| getTaskMemoryContext                | GET /api/v1/tasks/:taskId/memory-context                           | [查询执行轮次提供过的记忆及待重跑记录](#gettaskmemorycontext)                   |
+| listMemories                        | GET /api/v1/memories                                               | [人工管理列表与文字查找](#listmemories)                                         |
+| getMemory                           | GET /api/v1/memories/:memoryId                                     | [记忆详情与来源](#getmemory)                                                    |
+| setMemoryAvailability               | POST /api/v1/memories/:memoryId/availability                       | [明确禁用或启用记忆](#setmemoryavailability)                                    |
+| deleteMemory                        | DELETE /api/v1/memories/:memoryId                                  | [删除记忆并立即停止召回](#deletememory)                                         |
+| confirmMemory                       | POST /api/v1/memories/:memoryId/confirmations                      | [人工确认候选，创建独立已确认经验](#confirmmemory)                              |
+| listMemorySync                      | GET /api/v1/memories/:memoryId/sync-jobs                           | [受管同步/清理状态与失败范围](#listmemorysync)                                  |
+| retryMemorySync                     | POST /api/v1/memories/:memoryId/sync-jobs/:jobId/retry             | [重试失败的同步/清理](#retrymemorysync)                                         |
+| createReflection                    | POST /api/v1/tasks/:taskId/reflections                             | [手动触发复盘](#createreflection)                                               |
+| listReflections                     | GET /api/v1/tasks/:taskId/reflections                              | [复盘历史](#listreflections)                                                    |
+| getReflection                       | GET /api/v1/tasks/:taskId/reflections/:reflectionId                | [证据、观察、假设与不确定性](#getreflection)                                    |
+| retryReflection                     | POST /api/v1/tasks/:taskId/reflections/:reflectionId/retries       | [再次复盘，新建关联记录](#retryreflection)                                      |
+| saveCandidate                       | POST /api/v1/tasks/:taskId/reflections/:reflectionId/candidates    | [把复盘建议保存为候选经验](#savecandidate)                                      |
+| getConfig                           | GET /api/v1/config                                                 | [读取无密钥配置及版本](#getconfig)                                              |
+| updateConfig                        | PUT /api/v1/config                                                 | [保存完整配置新版本](#updateconfig)                                             |
+| listExperiments                     | GET /api/v1/experiments                                            | [离线实验摘要](#listexperiments)                                                |
+| runExperiment                       | POST /api/v1/experiments                                           | [运行已配置离线实验](#runexperiment)                                            |
+| getExperiment                       | GET /api/v1/experiments/:experimentId                              | [实验摘要及 Langfuse 链接](#getexperiment)                                      |
+
+## getBrowserPublication
+
+`GET /api/v1/tasks/:taskId/browser-publication` — 读取图文发布准备和进度。
+
+权限：admin / operator。
+
+前置条件与业务校验：同团队管理员或运营；写入要求 Origin、CSRF、幂等键及当前任务版本。发布须有效批准、有序成品图、有效预览及独立授权。
+
+路径字段：`taskId` 均必填，为 1—128 位不透明 ID，仅字母、数字、下划线、连字符；逐级校验对象同属团队/任务。
+
+成功：HTTP 200，`{ data: BrowserPublication, meta: { requestId, replayed } }`。data 字段：
+
+| 字段              | 类型               | 含义                                                |
+| ----------------- | ------------------ | --------------------------------------------------- |
+| taskId            | string             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| revision          | number             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| contentVersionId  | null / string      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| title             | string             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| body              | string             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| assetRevision     | number             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| assets            | PublicationAsset[] | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| canPrepare        | boolean            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| canConfirmPreview | boolean            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| reason            | null / string      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| canPublish        | boolean            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| confirmation      | null / object      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| job               | null / object      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+
+重复与并发：只读，可重试；分页使用不透明游标。
+
+超时与失败：遵循 [统一故障协议](api-contract.md#故障与冲突协议)；发布相关写入不自动重发。错误体始终为 ApiError；所有未满足前置条件的操作保持业务原状态。
+
+转换：预览确认不发布；点击发布后后台执行；提交标记后只核实、不自动重发。。审计：browser_publication.command。验收：AC-14、AC-21、AC-22（关联设计，不表示已验收）。
+
+## uploadPublicationAsset
+
+`POST /api/v1/tasks/:taskId/publication-assets` — 上传原始成品图片（multipart：metadata JSON 与 file）。
+
+权限：admin / operator。
+
+前置条件与业务校验：同团队管理员或运营；写入要求 Origin、CSRF、幂等键及当前任务版本。发布须有效批准、有序成品图、有效预览及独立授权。
+
+路径字段：`taskId` 均必填，为 1—128 位不透明 ID，仅字母、数字、下划线、连字符；逐级校验对象同属团队/任务。
+
+请求头：Idempotency-Key 必填，16—128 字符；X-CSRF-Token 必填（已过期退出会话例外）。
+
+无请求体。
+
+成功：HTTP 202，`{ data: BrowserPublication, meta: { requestId, replayed } }`。data 字段：
+
+| 字段              | 类型               | 含义                                                |
+| ----------------- | ------------------ | --------------------------------------------------- |
+| taskId            | string             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| revision          | number             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| contentVersionId  | null / string      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| title             | string             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| body              | string             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| assetRevision     | number             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| assets            | PublicationAsset[] | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| canPrepare        | boolean            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| canConfirmPreview | boolean            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| reason            | null / string      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| canPublish        | boolean            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| confirmation      | null / object      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| job               | null / object      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+
+重复与并发：须 Idempotency-Key；同键同请求重放原结果，同键不同请求 409；不同键仍校验资源唯一性。
+
+超时与失败：遵循 [统一故障协议](api-contract.md#故障与冲突协议)；发布相关写入不自动重发。错误体始终为 ApiError；所有未满足前置条件的操作保持业务原状态。
+
+转换：预览确认不发布；点击发布后后台执行；提交标记后只核实、不自动重发。。审计：browser_publication.command。验收：AC-14、AC-21、AC-22（关联设计，不表示已验收）。
+
+## orderPublicationAssets
+
+`PUT /api/v1/tasks/:taskId/publication-assets/order` — 排序或移除成品图片。
+
+权限：admin / operator。
+
+前置条件与业务校验：同团队管理员或运营；写入要求 Origin、CSRF、幂等键及当前任务版本。发布须有效批准、有序成品图、有效预览及独立授权。
+
+路径字段：`taskId` 均必填，为 1—128 位不透明 ID，仅字母、数字、下划线、连字符；逐级校验对象同属团队/任务。
+
+请求头：Idempotency-Key 必填，16—128 字符；X-CSRF-Token 必填（已过期退出会话例外）。
+
+JSON 请求体（未列字段拒绝）：
+
+| 字段             | 必填 | 类型          | 校验                  |
+| ---------------- | ---- | ------------- | --------------------- |
+| expectedRevision | 是   | integer       | 最大 9007199254740991 |
+| contentVersionId | 是   | string / null | 见业务前置条件        |
+| assetIds         | 是   | string[]      | 最多项 30             |
+
+成功：HTTP 202，`{ data: BrowserPublication, meta: { requestId, replayed } }`。data 字段：
+
+| 字段              | 类型               | 含义                                                |
+| ----------------- | ------------------ | --------------------------------------------------- |
+| taskId            | string             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| revision          | number             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| contentVersionId  | null / string      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| title             | string             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| body              | string             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| assetRevision     | number             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| assets            | PublicationAsset[] | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| canPrepare        | boolean            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| canConfirmPreview | boolean            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| reason            | null / string      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| canPublish        | boolean            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| confirmation      | null / object      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| job               | null / object      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+
+重复与并发：须 Idempotency-Key；同键同请求重放原结果，同键不同请求 409；不同键仍校验资源唯一性。
+
+超时与失败：遵循 [统一故障协议](api-contract.md#故障与冲突协议)；发布相关写入不自动重发。错误体始终为 ApiError；所有未满足前置条件的操作保持业务原状态。
+
+转换：预览确认不发布；点击发布后后台执行；提交标记后只核实、不自动重发。。审计：browser_publication.command。验收：AC-14、AC-21、AC-22（关联设计，不表示已验收）。
+
+## confirmPublicationPreview
+
+`POST /api/v1/tasks/:taskId/publication-preview-confirmations` — 确认并冻结完整发布预览。
+
+权限：admin / operator。
+
+前置条件与业务校验：同团队管理员或运营；写入要求 Origin、CSRF、幂等键及当前任务版本。发布须有效批准、有序成品图、有效预览及独立授权。
+
+路径字段：`taskId` 均必填，为 1—128 位不透明 ID，仅字母、数字、下划线、连字符；逐级校验对象同属团队/任务。
+
+请求头：Idempotency-Key 必填，16—128 字符；X-CSRF-Token 必填（已过期退出会话例外）。
+
+JSON 请求体（未列字段拒绝）：
+
+| 字段             | 必填 | 类型    | 校验                                                                                                                                                                                     |
+| ---------------- | ---- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| expectedRevision | 是   | integer | 最大 9007199254740991                                                                                                                                                                    |
+| contentVersionId | 是   | string  | 格式 uuid；匹配 ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}\|00000000-0000-0000-0000-000000000000\|ffffffff-ffff-ffff-ffff-ffffffffffff)$ |
+| assetRevision    | 是   | integer | 最大 9007199254740991                                                                                                                                                                    |
+| sessionId        | 是   | string  | 格式 uuid；匹配 ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}\|00000000-0000-0000-0000-000000000000\|ffffffff-ffff-ffff-ffff-ffffffffffff)$ |
+
+成功：HTTP 202，`{ data: BrowserPublication, meta: { requestId, replayed } }`。data 字段：
+
+| 字段              | 类型               | 含义                                                |
+| ----------------- | ------------------ | --------------------------------------------------- |
+| taskId            | string             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| revision          | number             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| contentVersionId  | null / string      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| title             | string             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| body              | string             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| assetRevision     | number             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| assets            | PublicationAsset[] | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| canPrepare        | boolean            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| canConfirmPreview | boolean            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| reason            | null / string      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| canPublish        | boolean            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| confirmation      | null / object      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| job               | null / object      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+
+重复与并发：须 Idempotency-Key；同键同请求重放原结果，同键不同请求 409；不同键仍校验资源唯一性。
+
+超时与失败：遵循 [统一故障协议](api-contract.md#故障与冲突协议)；发布相关写入不自动重发。错误体始终为 ApiError；所有未满足前置条件的操作保持业务原状态。
+
+转换：预览确认不发布；点击发布后后台执行；提交标记后只核实、不自动重发。。审计：browser_publication.command。验收：AC-14、AC-21、AC-22（关联设计，不表示已验收）。
+
+## createBrowserPublication
+
+`POST /api/v1/tasks/:taskId/browser-publications` — 显式授权并排队浏览器发布。
+
+权限：admin / operator。
+
+前置条件与业务校验：同团队管理员或运营；写入要求 Origin、CSRF、幂等键及当前任务版本。发布须有效批准、有序成品图、有效预览及独立授权。
+
+路径字段：`taskId` 均必填，为 1—128 位不透明 ID，仅字母、数字、下划线、连字符；逐级校验对象同属团队/任务。
+
+请求头：Idempotency-Key 必填，16—128 字符；X-CSRF-Token 必填（已过期退出会话例外）。
+
+JSON 请求体（未列字段拒绝）：
+
+| 字段             | 必填 | 类型    | 校验                                                                                                                                                                                     |
+| ---------------- | ---- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| expectedRevision | 是   | integer | 最大 9007199254740991                                                                                                                                                                    |
+| confirmationId   | 是   | string  | 格式 uuid；匹配 ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}\|00000000-0000-0000-0000-000000000000\|ffffffff-ffff-ffff-ffff-ffffffffffff)$ |
+| payloadHash      | 是   | string  | 匹配 ^[a-f0-9]{64}$                                                                                                                                                                      |
+| authorizePublish | 是   | true    | 见业务前置条件                                                                                                                                                                           |
+
+成功：HTTP 202，`{ data: BrowserPublication, meta: { requestId, replayed } }`。data 字段：
+
+| 字段              | 类型               | 含义                                                |
+| ----------------- | ------------------ | --------------------------------------------------- |
+| taskId            | string             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| revision          | number             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| contentVersionId  | null / string      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| title             | string             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| body              | string             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| assetRevision     | number             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| assets            | PublicationAsset[] | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| canPrepare        | boolean            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| canConfirmPreview | boolean            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| reason            | null / string      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| canPublish        | boolean            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| confirmation      | null / object      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| job               | null / object      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+
+重复与并发：须 Idempotency-Key；同键同请求重放原结果，同键不同请求 409；不同键仍校验资源唯一性。
+
+超时与失败：遵循 [统一故障协议](api-contract.md#故障与冲突协议)；发布相关写入不自动重发。错误体始终为 ApiError；所有未满足前置条件的操作保持业务原状态。
+
+转换：预览确认不发布；点击发布后后台执行；提交标记后只核实、不自动重发。。审计：browser_publication.command。验收：AC-14、AC-21、AC-22（关联设计，不表示已验收）。
+
+## commandBrowserPublication
+
+`POST /api/v1/tasks/:taskId/browser-publication/commands` — 继续、核实、取消或显式重试原发送。
+
+权限：admin / operator。
+
+前置条件与业务校验：同团队管理员或运营；写入要求 Origin、CSRF、幂等键及当前任务版本。发布须有效批准、有序成品图、有效预览及独立授权。
+
+路径字段：`taskId` 均必填，为 1—128 位不透明 ID，仅字母、数字、下划线、连字符；逐级校验对象同属团队/任务。
+
+请求头：Idempotency-Key 必填，16—128 字符；X-CSRF-Token 必填（已过期退出会话例外）。
+
+JSON 请求体（未列字段拒绝）：
+
+| 字段             | 必填 | 类型                                                                                    | 校验                                                                                                                                                                                     |
+| ---------------- | ---- | --------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| expectedRevision | 是   | integer                                                                                 | 最大 9007199254740991                                                                                                                                                                    |
+| dispatchId       | 是   | string                                                                                  | 格式 uuid；匹配 ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}\|00000000-0000-0000-0000-000000000000\|ffffffff-ffff-ffff-ffff-ffffffffffff)$ |
+| action           | 是   | "resume" / "check" / "cancel" / "retry" / "confirm_published" / "confirm_not_published" | 见业务前置条件                                                                                                                                                                           |
+| reason           | 是   | string                                                                                  | 最短 1；最长 1000                                                                                                                                                                        |
+| manualConfirmed  | 是   | boolean                                                                                 | 见业务前置条件                                                                                                                                                                           |
+| url              | 是   | string / null                                                                           | 见业务前置条件                                                                                                                                                                           |
+
+成功：HTTP 202，`{ data: BrowserPublication, meta: { requestId, replayed } }`。data 字段：
+
+| 字段              | 类型               | 含义                                                |
+| ----------------- | ------------------ | --------------------------------------------------- |
+| taskId            | string             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| revision          | number             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| contentVersionId  | null / string      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| title             | string             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| body              | string             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| assetRevision     | number             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| assets            | PublicationAsset[] | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| canPrepare        | boolean            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| canConfirmPreview | boolean            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| reason            | null / string      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| canPublish        | boolean            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| confirmation      | null / object      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| job               | null / object      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+
+重复与并发：须 Idempotency-Key；同键同请求重放原结果，同键不同请求 409；不同键仍校验资源唯一性。
+
+超时与失败：遵循 [统一故障协议](api-contract.md#故障与冲突协议)；发布相关写入不自动重发。错误体始终为 ApiError；所有未满足前置条件的操作保持业务原状态。
+
+转换：预览确认不发布；点击发布后后台执行；提交标记后只核实、不自动重发。。审计：browser_publication.command。验收：AC-14、AC-21、AC-22（关联设计，不表示已验收）。
 
 ## login
 
@@ -228,7 +497,7 @@ JSON 请求体（未列字段拒绝）：
 | ------------------------ | ------------------------------------ | --------------------------------------------------- |
 | id                       | string                               | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 | displayName              | string                               | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| platform                 | "weibo"                              | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| platform                 | "douyin" / "legacy_weibo" / "weibo"  | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 | authorizationStatus      | "unconfigured" / "valid" / "expired" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 | officialPublishAvailable | boolean                              | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 | platformAccountId        | null / string                        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
@@ -269,9 +538,164 @@ JSON 请求体（未列字段拒绝）：
 
 转换：无业务状态转换。审计：account.authorization_requested。验收：AC-08、AC-14（关联设计，不表示已验收）。
 
+## getBrowserSession
+
+`GET /api/v1/accounts/:accountId/browser-session` — 读取本机发布浏览器状态。
+
+权限：admin / operator。
+
+前置条件与业务校验：同团队已登记抖音账号；管理员及运营可操作既有账号会话，不能变更登记。写入校验账号登记版本、会话ID、Origin/CSRF及动作幂等。打开/关闭不允许与未决发布并行；检查只读页面，仅确认是否登录，不提取或比较账号ID，无法可靠判断时保持待确认。运行状态不代表发布授权。
+
+路径字段：`accountId` 均必填，为 1—128 位不透明 ID，仅字母、数字、下划线、连字符；逐级校验对象同属团队/任务。
+
+成功：HTTP 200，`{ data: BrowserSession, meta: { requestId, replayed } }`。data 字段：
+
+| 字段                | 类型                                                                 | 含义                                                |
+| ------------------- | -------------------------------------------------------------------- | --------------------------------------------------- |
+| accountId           | string                                                               | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| registrationVersion | number                                                               | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| sessionId           | null / string                                                        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| browserState        | "failed" / "closed" / "opening" / "open" / "closing" / "unavailable" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| verificationMode    | "login_only"                                                         | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| loginStatus         | "unavailable" / "unverified" / "awaiting_login" / "logged_in"        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| observedAccountId   | null                                                                 | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| checkedAt           | null / string                                                        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| bindingMatches      | boolean                                                              | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| message             | string                                                               | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| error               | null / object                                                        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+
+重复与并发：只读当前进程状态；重启后不沿用历史核验结论。
+
+超时与失败：遵循 [统一故障协议](api-contract.md#故障与冲突协议)；发布相关写入不自动重发。错误体始终为 ApiError；所有未满足前置条件的操作保持业务原状态。
+
+转换：无业务状态转换。审计：访问日志。验收：AC-08、AC-14（关联设计，不表示已验收）。
+
+## openBrowserSession
+
+`POST /api/v1/accounts/:accountId/browser-session/open` — 打开专用发布浏览器。
+
+权限：admin / operator。
+
+前置条件与业务校验：同团队已登记抖音账号；管理员及运营可操作既有账号会话，不能变更登记。写入校验账号登记版本、会话ID、Origin/CSRF及动作幂等。打开/关闭不允许与未决发布并行；检查只读页面，仅确认是否登录，不提取或比较账号ID，无法可靠判断时保持待确认。运行状态不代表发布授权。
+
+路径字段：`accountId` 均必填，为 1—128 位不透明 ID，仅字母、数字、下划线、连字符；逐级校验对象同属团队/任务。
+
+请求头：Idempotency-Key 必填，16—128 字符；X-CSRF-Token 必填（已过期退出会话例外）。
+
+JSON 请求体（未列字段拒绝）：
+
+| 字段                        | 必填 | 类型          | 校验                                   |
+| --------------------------- | ---- | ------------- | -------------------------------------- |
+| expectedRegistrationVersion | 是   | integer       | 最小 1；最大 9007199254740991          |
+| expectedSessionId           | 是   | string / null | 最短 36；最长 36；匹配 ^[a-f0-9-]{36}$ |
+
+成功：HTTP 202，`{ data: BrowserSession, meta: { requestId, replayed } }`。data 字段：
+
+| 字段                | 类型                                                                 | 含义                                                |
+| ------------------- | -------------------------------------------------------------------- | --------------------------------------------------- |
+| accountId           | string                                                               | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| registrationVersion | number                                                               | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| sessionId           | null / string                                                        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| browserState        | "failed" / "closed" / "opening" / "open" / "closing" / "unavailable" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| verificationMode    | "login_only"                                                         | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| loginStatus         | "unavailable" / "unverified" / "awaiting_login" / "logged_in"        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| observedAccountId   | null                                                                 | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| checkedAt           | null / string                                                        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| bindingMatches      | boolean                                                              | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| message             | string                                                               | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| error               | null / object                                                        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+
+重复与并发：同键同请求不再次执行，重放已保存响应；动作处理中返回接受时状态；随后GET读取当前状态。同键不同请求409。
+
+超时与失败：遵循 [统一故障协议](api-contract.md#故障与冲突协议)；发布相关写入不自动重发。错误体始终为 ApiError；所有未满足前置条件的操作保持业务原状态。
+
+转换：无业务状态转换。审计：browser_session.openBrowserSession。验收：AC-08、AC-14（关联设计，不表示已验收）。
+
+## closeBrowserSession
+
+`POST /api/v1/accounts/:accountId/browser-session/close` — 关闭专用发布浏览器。
+
+权限：admin / operator。
+
+前置条件与业务校验：同团队已登记抖音账号；管理员及运营可操作既有账号会话，不能变更登记。写入校验账号登记版本、会话ID、Origin/CSRF及动作幂等。打开/关闭不允许与未决发布并行；检查只读页面，仅确认是否登录，不提取或比较账号ID，无法可靠判断时保持待确认。运行状态不代表发布授权。
+
+路径字段：`accountId` 均必填，为 1—128 位不透明 ID，仅字母、数字、下划线、连字符；逐级校验对象同属团队/任务。
+
+请求头：Idempotency-Key 必填，16—128 字符；X-CSRF-Token 必填（已过期退出会话例外）。
+
+JSON 请求体（未列字段拒绝）：
+
+| 字段                        | 必填 | 类型          | 校验                                   |
+| --------------------------- | ---- | ------------- | -------------------------------------- |
+| expectedRegistrationVersion | 是   | integer       | 最小 1；最大 9007199254740991          |
+| expectedSessionId           | 是   | string / null | 最短 36；最长 36；匹配 ^[a-f0-9-]{36}$ |
+
+成功：HTTP 202，`{ data: BrowserSession, meta: { requestId, replayed } }`。data 字段：
+
+| 字段                | 类型                                                                 | 含义                                                |
+| ------------------- | -------------------------------------------------------------------- | --------------------------------------------------- |
+| accountId           | string                                                               | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| registrationVersion | number                                                               | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| sessionId           | null / string                                                        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| browserState        | "failed" / "closed" / "opening" / "open" / "closing" / "unavailable" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| verificationMode    | "login_only"                                                         | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| loginStatus         | "unavailable" / "unverified" / "awaiting_login" / "logged_in"        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| observedAccountId   | null                                                                 | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| checkedAt           | null / string                                                        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| bindingMatches      | boolean                                                              | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| message             | string                                                               | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| error               | null / object                                                        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+
+重复与并发：同键同请求不再次执行，重放已保存响应；动作处理中返回接受时状态；随后GET读取当前状态。同键不同请求409。
+
+超时与失败：遵循 [统一故障协议](api-contract.md#故障与冲突协议)；发布相关写入不自动重发。错误体始终为 ApiError；所有未满足前置条件的操作保持业务原状态。
+
+转换：无业务状态转换。审计：browser_session.closeBrowserSession。验收：AC-08、AC-14（关联设计，不表示已验收）。
+
+## checkBrowserSession
+
+`POST /api/v1/accounts/:accountId/browser-session/check` — 检查当前浏览器登录状态。
+
+权限：admin / operator。
+
+前置条件与业务校验：同团队已登记抖音账号；管理员及运营可操作既有账号会话，不能变更登记。写入校验账号登记版本、会话ID、Origin/CSRF及动作幂等。打开/关闭不允许与未决发布并行；检查只读页面，仅确认是否登录，不提取或比较账号ID，无法可靠判断时保持待确认。运行状态不代表发布授权。
+
+路径字段：`accountId` 均必填，为 1—128 位不透明 ID，仅字母、数字、下划线、连字符；逐级校验对象同属团队/任务。
+
+请求头：Idempotency-Key 必填，16—128 字符；X-CSRF-Token 必填（已过期退出会话例外）。
+
+JSON 请求体（未列字段拒绝）：
+
+| 字段                        | 必填 | 类型          | 校验                                   |
+| --------------------------- | ---- | ------------- | -------------------------------------- |
+| expectedRegistrationVersion | 是   | integer       | 最小 1；最大 9007199254740991          |
+| expectedSessionId           | 是   | string / null | 最短 36；最长 36；匹配 ^[a-f0-9-]{36}$ |
+
+成功：HTTP 202，`{ data: BrowserSession, meta: { requestId, replayed } }`。data 字段：
+
+| 字段                | 类型                                                                 | 含义                                                |
+| ------------------- | -------------------------------------------------------------------- | --------------------------------------------------- |
+| accountId           | string                                                               | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| registrationVersion | number                                                               | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| sessionId           | null / string                                                        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| browserState        | "failed" / "closed" / "opening" / "open" / "closing" / "unavailable" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| verificationMode    | "login_only"                                                         | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| loginStatus         | "unavailable" / "unverified" / "awaiting_login" / "logged_in"        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| observedAccountId   | null                                                                 | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| checkedAt           | null / string                                                        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| bindingMatches      | boolean                                                              | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| message             | string                                                               | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| error               | null / object                                                        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+
+重复与并发：同键同请求不再次执行，重放已保存响应；动作处理中返回接受时状态；随后GET读取当前状态。同键不同请求409。
+
+超时与失败：遵循 [统一故障协议](api-contract.md#故障与冲突协议)；发布相关写入不自动重发。错误体始终为 ApiError；所有未满足前置条件的操作保持业务原状态。
+
+转换：无业务状态转换。审计：browser_session.checkBrowserSession。验收：AC-08、AC-14（关联设计，不表示已验收）。
+
 ## getAccountRegistration
 
-`GET /api/v1/account-registration` — 读取团队目标微博账号登记。
+`GET /api/v1/account-registration` — 读取团队目标抖音账号登记。
 
 权限：admin / operator。
 
@@ -293,7 +717,7 @@ JSON 请求体（未列字段拒绝）：
 
 ## registerAccount
 
-`PUT /api/v1/account-registration` — 登记目标微博账号与人工操作资格。
+`PUT /api/v1/account-registration` — 登记抖音账号与人工操作资格。
 
 权限：admin。
 
@@ -307,7 +731,7 @@ JSON 请求体（未列字段拒绝）：
 | ---------------------------- | ---- | ------- | ----------------------------- |
 | expectedVersion              | 是   | integer | 最小 0；最大 9007199254740991 |
 | displayName                  | 是   | string  | 最短 1；最长 100              |
-| platformAccountId            | 是   | string  | 匹配 ^[1-9][0-9]{0,19}$       |
+| platformAccountId            | 是   | string  | 匹配 ^[A-Za-z0-9_-]{1,128}$   |
 | manualPublishEnabled         | 是   | boolean | 见业务前置条件                |
 | manualAuthorizationConfirmed | 是   | boolean | 见业务前置条件                |
 | reason                       | 是   | string  | 最短 1；最长 2000             |
@@ -373,25 +797,25 @@ JSON 请求体（未列字段拒绝）：
 
 成功：HTTP 201，`{ data: TaskDetail, meta: { requestId, replayed } }`。data 字段：
 
-| 字段               | 类型                                                                                                                                                                             | 含义                                                |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| errorMessage       | null / string                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentAttempt     | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentContent     | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentReview      | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentApproval    | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentPublication | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| latestReflection   | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| workLock           | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| actions            | object                                                                                                                                                                           | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| account            | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| agentExecution     | object                                                                                                                                                                           | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| task               | Task                                                                                                                                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| execution          | null / "failed" / "awaiting_clarification" / "awaiting_selection" / "awaiting_materials" / "awaiting_content" / "queued" / "running" / "manual_required" / "ready" / "cancelled" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| approval           | "approved" / "invalidated" / "not_requested" / "pending"                                                                                                                         | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| publication        | "failed" / "awaiting_manual" / "publishing" / "verification_required" / "published" / "not_published"                                                                            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| reflection         | "completed" / "failed" / "processing" / "not_triggered"                                                                                                                          | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentStep        | null / string                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| 字段               | 类型                                                                                                                                                                                                                               | 含义                                                |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| errorMessage       | null / string                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentAttempt     | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentContent     | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentReview      | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentApproval    | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentPublication | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| latestReflection   | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| workLock           | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| actions            | object                                                                                                                                                                                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| account            | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| agentExecution     | object                                                                                                                                                                                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| task               | Task                                                                                                                                                                                                                               | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| execution          | null / "failed" / "running" / "queued" / "cancelled" / "awaiting_clarification" / "awaiting_selection" / "awaiting_materials" / "awaiting_analysis" / "awaiting_research_retry" / "awaiting_content" / "manual_required" / "ready" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| approval           | "approved" / "invalidated" / "not_requested" / "pending"                                                                                                                                                                           | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| publication        | "failed" / "published" / "verification_required" / "awaiting_manual" / "publishing" / "not_published"                                                                                                                              | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| reflection         | "completed" / "failed" / "processing" / "not_triggered"                                                                                                                                                                            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentStep        | null / string                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 
 重复与并发：须 Idempotency-Key；同键同请求重放原结果，同键不同请求 409；不同键仍校验资源唯一性。
 
@@ -409,15 +833,15 @@ JSON 请求体（未列字段拒绝）：
 
 查询参数（未列字段拒绝）：
 
-| 字段        | 必填 | 类型                                                                                                                                                                      | 校验             |
-| ----------- | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- |
-| cursor      | 否   | string                                                                                                                                                                    | 最短 1；最长 512 |
-| limit       | 否   | integer                                                                                                                                                                   | 最小 1；最大 100 |
-| q           | 否   | string                                                                                                                                                                    | 最短 1；最长 120 |
-| lifecycle   | 否   | "open" / "terminated" / "published"                                                                                                                                       | 见业务前置条件   |
-| execution   | 否   | "awaiting_clarification" / "awaiting_selection" / "awaiting_materials" / "awaiting_content" / "queued" / "running" / "manual_required" / "ready" / "failed" / "cancelled" | 见业务前置条件   |
-| approval    | 否   | "not_requested" / "pending" / "approved" / "invalidated"                                                                                                                  | 见业务前置条件   |
-| publication | 否   | "not_published" / "awaiting_manual" / "publishing" / "verification_required" / "published" / "failed"                                                                     | 见业务前置条件   |
+| 字段        | 必填 | 类型                                                                                                                                                                                                                        | 校验             |
+| ----------- | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- |
+| cursor      | 否   | string                                                                                                                                                                                                                      | 最短 1；最长 512 |
+| limit       | 否   | integer                                                                                                                                                                                                                     | 最小 1；最大 100 |
+| q           | 否   | string                                                                                                                                                                                                                      | 最短 1；最长 120 |
+| lifecycle   | 否   | "open" / "terminated" / "published"                                                                                                                                                                                         | 见业务前置条件   |
+| execution   | 否   | "awaiting_clarification" / "awaiting_selection" / "awaiting_materials" / "awaiting_analysis" / "awaiting_research_retry" / "awaiting_content" / "queued" / "running" / "manual_required" / "ready" / "failed" / "cancelled" | 见业务前置条件   |
+| approval    | 否   | "not_requested" / "pending" / "approved" / "invalidated"                                                                                                                                                                    | 见业务前置条件   |
+| publication | 否   | "not_published" / "awaiting_manual" / "publishing" / "verification_required" / "published" / "failed"                                                                                                                       | 见业务前置条件   |
 
 成功：HTTP 200，`{ data: Tasks, meta: { requestId, replayed } }`。data 字段：
 
@@ -444,25 +868,25 @@ JSON 请求体（未列字段拒绝）：
 
 成功：HTTP 200，`{ data: TaskDetail, meta: { requestId, replayed } }`。data 字段：
 
-| 字段               | 类型                                                                                                                                                                             | 含义                                                |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| errorMessage       | null / string                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentAttempt     | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentContent     | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentReview      | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentApproval    | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentPublication | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| latestReflection   | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| workLock           | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| actions            | object                                                                                                                                                                           | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| account            | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| agentExecution     | object                                                                                                                                                                           | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| task               | Task                                                                                                                                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| execution          | null / "failed" / "awaiting_clarification" / "awaiting_selection" / "awaiting_materials" / "awaiting_content" / "queued" / "running" / "manual_required" / "ready" / "cancelled" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| approval           | "approved" / "invalidated" / "not_requested" / "pending"                                                                                                                         | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| publication        | "failed" / "awaiting_manual" / "publishing" / "verification_required" / "published" / "not_published"                                                                            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| reflection         | "completed" / "failed" / "processing" / "not_triggered"                                                                                                                          | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentStep        | null / string                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| 字段               | 类型                                                                                                                                                                                                                               | 含义                                                |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| errorMessage       | null / string                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentAttempt     | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentContent     | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentReview      | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentApproval    | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentPublication | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| latestReflection   | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| workLock           | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| actions            | object                                                                                                                                                                                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| account            | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| agentExecution     | object                                                                                                                                                                                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| task               | Task                                                                                                                                                                                                                               | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| execution          | null / "failed" / "running" / "queued" / "cancelled" / "awaiting_clarification" / "awaiting_selection" / "awaiting_materials" / "awaiting_analysis" / "awaiting_research_retry" / "awaiting_content" / "manual_required" / "ready" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| approval           | "approved" / "invalidated" / "not_requested" / "pending"                                                                                                                                                                           | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| publication        | "failed" / "published" / "verification_required" / "awaiting_manual" / "publishing" / "not_published"                                                                                                                              | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| reflection         | "completed" / "failed" / "processing" / "not_triggered"                                                                                                                                                                            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentStep        | null / string                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 
 重复与并发：只读，可重试；分页使用不透明游标。
 
@@ -528,25 +952,25 @@ JSON 请求体（未列字段拒绝）：
 
 成功：HTTP 202，`{ data: TaskDetail, meta: { requestId, replayed } }`。data 字段：
 
-| 字段               | 类型                                                                                                                                                                             | 含义                                                |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| errorMessage       | null / string                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentAttempt     | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentContent     | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentReview      | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentApproval    | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentPublication | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| latestReflection   | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| workLock           | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| actions            | object                                                                                                                                                                           | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| account            | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| agentExecution     | object                                                                                                                                                                           | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| task               | Task                                                                                                                                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| execution          | null / "failed" / "awaiting_clarification" / "awaiting_selection" / "awaiting_materials" / "awaiting_content" / "queued" / "running" / "manual_required" / "ready" / "cancelled" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| approval           | "approved" / "invalidated" / "not_requested" / "pending"                                                                                                                         | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| publication        | "failed" / "awaiting_manual" / "publishing" / "verification_required" / "published" / "not_published"                                                                            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| reflection         | "completed" / "failed" / "processing" / "not_triggered"                                                                                                                          | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentStep        | null / string                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| 字段               | 类型                                                                                                                                                                                                                               | 含义                                                |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| errorMessage       | null / string                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentAttempt     | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentContent     | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentReview      | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentApproval    | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentPublication | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| latestReflection   | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| workLock           | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| actions            | object                                                                                                                                                                                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| account            | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| agentExecution     | object                                                                                                                                                                                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| task               | Task                                                                                                                                                                                                                               | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| execution          | null / "failed" / "running" / "queued" / "cancelled" / "awaiting_clarification" / "awaiting_selection" / "awaiting_materials" / "awaiting_analysis" / "awaiting_research_retry" / "awaiting_content" / "manual_required" / "ready" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| approval           | "approved" / "invalidated" / "not_requested" / "pending"                                                                                                                                                                           | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| publication        | "failed" / "published" / "verification_required" / "awaiting_manual" / "publishing" / "not_published"                                                                                                                              | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| reflection         | "completed" / "failed" / "processing" / "not_triggered"                                                                                                                                                                            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentStep        | null / string                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 
 重复与并发：须 Idempotency-Key；同键同请求重放原结果，同键不同请求 409；不同键仍校验资源唯一性。
 
@@ -575,25 +999,25 @@ JSON 请求体（未列字段拒绝）：
 
 成功：HTTP 202，`{ data: TaskDetail, meta: { requestId, replayed } }`。data 字段：
 
-| 字段               | 类型                                                                                                                                                                             | 含义                                                |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| errorMessage       | null / string                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentAttempt     | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentContent     | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentReview      | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentApproval    | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentPublication | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| latestReflection   | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| workLock           | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| actions            | object                                                                                                                                                                           | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| account            | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| agentExecution     | object                                                                                                                                                                           | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| task               | Task                                                                                                                                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| execution          | null / "failed" / "awaiting_clarification" / "awaiting_selection" / "awaiting_materials" / "awaiting_content" / "queued" / "running" / "manual_required" / "ready" / "cancelled" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| approval           | "approved" / "invalidated" / "not_requested" / "pending"                                                                                                                         | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| publication        | "failed" / "awaiting_manual" / "publishing" / "verification_required" / "published" / "not_published"                                                                            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| reflection         | "completed" / "failed" / "processing" / "not_triggered"                                                                                                                          | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentStep        | null / string                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| 字段               | 类型                                                                                                                                                                                                                               | 含义                                                |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| errorMessage       | null / string                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentAttempt     | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentContent     | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentReview      | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentApproval    | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentPublication | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| latestReflection   | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| workLock           | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| actions            | object                                                                                                                                                                                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| account            | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| agentExecution     | object                                                                                                                                                                                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| task               | Task                                                                                                                                                                                                                               | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| execution          | null / "failed" / "running" / "queued" / "cancelled" / "awaiting_clarification" / "awaiting_selection" / "awaiting_materials" / "awaiting_analysis" / "awaiting_research_retry" / "awaiting_content" / "manual_required" / "ready" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| approval           | "approved" / "invalidated" / "not_requested" / "pending"                                                                                                                                                                           | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| publication        | "failed" / "published" / "verification_required" / "awaiting_manual" / "publishing" / "not_published"                                                                                                                              | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| reflection         | "completed" / "failed" / "processing" / "not_triggered"                                                                                                                                                                            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentStep        | null / string                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 
 重复与并发：须 Idempotency-Key；同键同请求重放原结果，同键不同请求 409；不同键仍校验资源唯一性。
 
@@ -622,25 +1046,25 @@ JSON 请求体（未列字段拒绝）：
 
 成功：HTTP 202，`{ data: TaskDetail, meta: { requestId, replayed } }`。data 字段：
 
-| 字段               | 类型                                                                                                                                                                             | 含义                                                |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| errorMessage       | null / string                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentAttempt     | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentContent     | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentReview      | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentApproval    | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentPublication | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| latestReflection   | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| workLock           | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| actions            | object                                                                                                                                                                           | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| account            | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| agentExecution     | object                                                                                                                                                                           | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| task               | Task                                                                                                                                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| execution          | null / "failed" / "awaiting_clarification" / "awaiting_selection" / "awaiting_materials" / "awaiting_content" / "queued" / "running" / "manual_required" / "ready" / "cancelled" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| approval           | "approved" / "invalidated" / "not_requested" / "pending"                                                                                                                         | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| publication        | "failed" / "awaiting_manual" / "publishing" / "verification_required" / "published" / "not_published"                                                                            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| reflection         | "completed" / "failed" / "processing" / "not_triggered"                                                                                                                          | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentStep        | null / string                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| 字段               | 类型                                                                                                                                                                                                                               | 含义                                                |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| errorMessage       | null / string                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentAttempt     | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentContent     | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentReview      | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentApproval    | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentPublication | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| latestReflection   | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| workLock           | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| actions            | object                                                                                                                                                                                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| account            | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| agentExecution     | object                                                                                                                                                                                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| task               | Task                                                                                                                                                                                                                               | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| execution          | null / "failed" / "running" / "queued" / "cancelled" / "awaiting_clarification" / "awaiting_selection" / "awaiting_materials" / "awaiting_analysis" / "awaiting_research_retry" / "awaiting_content" / "manual_required" / "ready" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| approval           | "approved" / "invalidated" / "not_requested" / "pending"                                                                                                                                                                           | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| publication        | "failed" / "published" / "verification_required" / "awaiting_manual" / "publishing" / "not_published"                                                                                                                              | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| reflection         | "completed" / "failed" / "processing" / "not_triggered"                                                                                                                                                                            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentStep        | null / string                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 
 重复与并发：须 Idempotency-Key；同键同请求重放原结果，同键不同请求 409；不同键仍校验资源唯一性。
 
@@ -650,11 +1074,11 @@ JSON 请求体（未列字段拒绝）：
 
 ## retryTask
 
-`POST /api/v1/tasks/:taskId/attempt-retries` — 重新执行或显式重启已终止任务。
+`POST /api/v1/tasks/:taskId/attempt-retries` — 从失败阶段继续或重新执行。
 
 权限：admin / operator。
 
-前置条件与业务校验：restartTerminated 必须 false；previousAttemptId 匹配当前已结束尝试，无工作槽；按当前执行器模式新增 attemptNo 并保留旧历史和任务累计预算。agent 模式拒绝 simulationScenario，从头获取榜单和判断任务；已有选题的研究续接留待下一阶段，当前显式阻断。
+前置条件与业务校验：restartTerminated 必须 false；previousAttemptId 匹配当前已结束尝试，无工作槽。agent 模式拒绝 simulationScenario；内容生成或审核失败时，复用已校验的资料和已保存的稿件，在原尝试追加重试步骤，保留历史及累计预算。尚未形成研究交接的已选题任务使用独立的研究授权入口。其余任务创建新尝试。
 
 路径字段：`taskId` 均必填，为 1—128 位不透明 ID，仅字母、数字、下划线、连字符；逐级校验对象同属团队/任务。
 
@@ -672,31 +1096,31 @@ JSON 请求体（未列字段拒绝）：
 
 成功：HTTP 202，`{ data: TaskDetail, meta: { requestId, replayed } }`。data 字段：
 
-| 字段               | 类型                                                                                                                                                                             | 含义                                                |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| errorMessage       | null / string                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentAttempt     | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentContent     | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentReview      | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentApproval    | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentPublication | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| latestReflection   | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| workLock           | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| actions            | object                                                                                                                                                                           | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| account            | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| agentExecution     | object                                                                                                                                                                           | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| task               | Task                                                                                                                                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| execution          | null / "failed" / "awaiting_clarification" / "awaiting_selection" / "awaiting_materials" / "awaiting_content" / "queued" / "running" / "manual_required" / "ready" / "cancelled" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| approval           | "approved" / "invalidated" / "not_requested" / "pending"                                                                                                                         | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| publication        | "failed" / "awaiting_manual" / "publishing" / "verification_required" / "published" / "not_published"                                                                            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| reflection         | "completed" / "failed" / "processing" / "not_triggered"                                                                                                                          | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentStep        | null / string                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| 字段               | 类型                                                                                                                                                                                                                               | 含义                                                |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| errorMessage       | null / string                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentAttempt     | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentContent     | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentReview      | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentApproval    | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentPublication | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| latestReflection   | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| workLock           | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| actions            | object                                                                                                                                                                                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| account            | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| agentExecution     | object                                                                                                                                                                                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| task               | Task                                                                                                                                                                                                                               | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| execution          | null / "failed" / "running" / "queued" / "cancelled" / "awaiting_clarification" / "awaiting_selection" / "awaiting_materials" / "awaiting_analysis" / "awaiting_research_retry" / "awaiting_content" / "manual_required" / "ready" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| approval           | "approved" / "invalidated" / "not_requested" / "pending"                                                                                                                                                                           | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| publication        | "failed" / "published" / "verification_required" / "awaiting_manual" / "publishing" / "not_published"                                                                                                                              | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| reflection         | "completed" / "failed" / "processing" / "not_triggered"                                                                                                                                                                            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentStep        | null / string                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 
 重复与并发：须 Idempotency-Key；同键同请求重放原结果，同键不同请求 409；不同键仍校验资源唯一性。
 
 超时与失败：遵循 [统一故障协议](api-contract.md#故障与冲突协议)；发布相关写入不自动重发。错误体始终为 ApiError；所有未满足前置条件的操作保持业务原状态。
 
-转换：E13、A05。审计：attempt.retried / task.reopened。验收：AC-03、AC-05、AC-07（关联设计，不表示已验收）。
+转换：E13、A05。审计：attempt.editorial_resumed / attempt.retried。验收：AC-03、AC-05、AC-07（关联设计，不表示已验收）。
 
 ## selectProjectAndAuthorizeResearch
 
@@ -716,6 +1140,7 @@ JSON 请求体（未列字段拒绝）：
 | ----------------- | ---- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | expectedRevision  | 是   | integer | 最大 9007199254740991                                                                                                                                                                    |
 | authorizeResearch | 是   | true    | 见业务前置条件                                                                                                                                                                           |
+| sourcePlan        | 否   | object  | 见业务前置条件                                                                                                                                                                           |
 | attemptId         | 是   | string  | 格式 uuid；匹配 ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}\|00000000-0000-0000-0000-000000000000\|ffffffff-ffff-ffff-ffff-ffffffffffff)$ |
 | hotListSnapshotId | 是   | string  | 格式 uuid；匹配 ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}\|00000000-0000-0000-0000-000000000000\|ffffffff-ffff-ffff-ffff-ffffffffffff)$ |
 | candidateId       | 是   | string  | 最短 1；最长 128；匹配 \S                                                                                                                                                                |
@@ -737,7 +1162,7 @@ JSON 请求体（未列字段拒绝）：
 
 ## listResearchResults
 
-`GET /api/v1/tasks/:taskId/research-results` — 查看研究报告版本历史。
+`GET /api/v1/tasks/:taskId/research-results` — 查看正文资料版本历史。
 
 权限：admin / operator。
 
@@ -768,29 +1193,33 @@ JSON 请求体（未列字段拒绝）：
 
 ## getResearchResult
 
-`GET /api/v1/tasks/:taskId/research-results/:resultId` — 读取完整研究报告及证据。
+`GET /api/v1/tasks/:taskId/research-results/:resultId` — 读取完整正文资料及证据。
 
 权限：admin / operator。
 
-前置条件与业务校验：同团队及同任务；返回校验后完整报告、来源、实际材料和本轮工具记录，不返回租约或服务凭据。
+前置条件与业务校验：同团队及同任务；返回校验后完整正文、来源、实际材料和本轮工具记录，不返回租约或服务凭据。
 
 路径字段：`taskId`、`resultId` 均必填，为 1—128 位不透明 ID，仅字母、数字、下划线、连字符；逐级校验对象同属团队/任务。
 
 成功：HTTP 200，`{ data: ResearchResult, meta: { requestId, replayed } }`。data 字段：
 
-| 字段            | 类型          | 含义                                                |
-| --------------- | ------------- | --------------------------------------------------- |
-| report          | object        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| sources         | object[]      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| materials       | object[]      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| toolAttempts    | object[]      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| metadata        | object        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| id              | string        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| version         | number        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| parentResultId  | null / string | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| execution       | object        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| authorizationId | string        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| selectedProject | object        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| 字段            | 类型                    | 含义                                                |
+| --------------- | ----------------------- | --------------------------------------------------- |
+| schemaVersion   | "2.0"                   | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| status          | "completed" / "partial" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| request         | object                  | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| warnings        | object[]                | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| sources         | object[]                | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| materials       | object[]                | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| toolAttempts    | object[]                | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| metadata        | object                  | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| id              | string                  | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| version         | number                  | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| parentResultId  | null / string           | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| execution       | object                  | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| authorizationId | string                  | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| selectedProject | object                  | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| extraction      | object                  | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 
 重复与并发：只读，可重试；分页使用不透明游标。
 
@@ -847,7 +1276,9 @@ JSON 请求体（未列字段拒绝）：
 | ----------------- | ---- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | expectedRevision  | 是   | integer | 最大 9007199254740991                                                                                                                                                                    |
 | authorizeResearch | 是   | true    | 见业务前置条件                                                                                                                                                                           |
+| sourcePlan        | 否   | object  | 见业务前置条件                                                                                                                                                                           |
 | previousAttemptId | 是   | string  | 格式 uuid；匹配 ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}\|00000000-0000-0000-0000-000000000000\|ffffffff-ffff-ffff-ffff-ffffffffffff)$ |
+| repositoryTarget  | 否   | object  | 见业务前置条件                                                                                                                                                                           |
 | reason            | 是   | string  | 最短 1；最长 2000；匹配 \S                                                                                                                                                               |
 
 成功：HTTP 202，`{ data: ResearchCommand, meta: { requestId, replayed } }`。data 字段：
@@ -871,7 +1302,7 @@ JSON 请求体（未列字段拒绝）：
 
 权限：admin / operator。
 
-前置条件与业务校验：当前真实 attempt 为 awaiting_materials/awaiting_content，无租约/取消/其他工作/待用授权/发布锁。基版必须为当前 attempt 最新完整报告，只选该报告已有问题及关联缺口。允许零资料；新资料/确认、提交批次、supplement 授权及排队同事务。官网范围仅本轮生效，一手确认由宿主绑定文本版本；不抓取链接。Research 未就绪返回 503，无业务写入。
+前置条件与业务校验：当前真实 attempt 为 awaiting_materials/awaiting_analysis/awaiting_content，无租约/取消/其他工作/待用授权/发布锁。基版必须为当前 attempt 最新正文资料包，只选该报告关联的问题。允许零资料；分析重试保持原资料范围并复用有效分片。新资料/确认、提交批次、supplement 授权及排队同事务。官网范围仅本轮生效，一手确认由宿主绑定文本版本；不抓取链接。Research 未就绪返回 503，无业务写入。
 
 路径字段：`taskId` 均必填，为 1—128 位不透明 ID，仅字母、数字、下划线、连字符；逐级校验对象同属团队/任务。
 
@@ -883,10 +1314,10 @@ JSON 请求体（未列字段拒绝）：
 | ------------------------------------------ | ---- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | expectedRevision                           | 是   | integer       | 最大 9007199254740991                                                                                                                                                                    |
 | authorizeResearch                          | 是   | true          | 见业务前置条件                                                                                                                                                                           |
+| sourcePlan                                 | 否   | object        | 见业务前置条件                                                                                                                                                                           |
 | attemptId                                  | 是   | string        | 格式 uuid；匹配 ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}\|00000000-0000-0000-0000-000000000000\|ffffffff-ffff-ffff-ffff-ffffffffffff)$ |
 | baseResultId                               | 是   | string        | 最短 1；最长 128；匹配 \S                                                                                                                                                                |
 | questionIds                                | 是   | string[]      | 最少项 1；最多项 100                                                                                                                                                                     |
-| gapIds                                     | 是   | string[]      | 最少项 0；最多项 100                                                                                                                                                                     |
 | materials                                  | 是   | object[]      | 最多项 20                                                                                                                                                                                |
 | materials[].clientRef                      | 是   | string        | 最短 1；最长 128；匹配 \S                                                                                                                                                                |
 | materials[].label                          | 是   | string        | 最短 1；最长 200；匹配 \S                                                                                                                                                                |
@@ -916,6 +1347,55 @@ JSON 请求体（未列字段拒绝）：
 
 转换：无业务状态转换。审计：research.materials_submitted_and_authorized。验收：D9-TX-03、D9-TX-06、D9-TX-14、D9-TX-15（关联设计，不表示已验收）。
 
+## acceptResearchGapsAndContinue
+
+`POST /api/v1/tasks/:taskId/research-gap-acceptances` — 接受剩余研究缺口并继续正文交接。
+
+权限：admin / operator。
+
+前置条件与业务校验：管理员或运营；当前真实 attempt 为 awaiting_materials 且无租约/取消/发布锁，resultId 必须是最新正文资料包，gapIds 必须属于该资料包。记录的已接受缺口会让 Supervisor 重新判断时不再以这些缺口阻断，重新排队与 revision、审计同事务；不放宽报告校验，也不修改历史资料包。
+
+路径字段：`taskId` 均必填，为 1—128 位不透明 ID，仅字母、数字、下划线、连字符；逐级校验对象同属团队/任务。
+
+请求头：Idempotency-Key 必填，16—128 字符；X-CSRF-Token 必填（已过期退出会话例外）。
+
+JSON 请求体（未列字段拒绝）：
+
+| 字段             | 必填 | 类型     | 校验                                                                                                                                                                                     |
+| ---------------- | ---- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| expectedRevision | 是   | integer  | 最大 9007199254740991                                                                                                                                                                    |
+| attemptId        | 是   | string   | 格式 uuid；匹配 ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}\|00000000-0000-0000-0000-000000000000\|ffffffff-ffff-ffff-ffff-ffffffffffff)$ |
+| resultId         | 是   | string   | 最短 1；最长 128；匹配 \S                                                                                                                                                                |
+| gapIds           | 是   | string[] | 最少项 1；最多项 100                                                                                                                                                                     |
+
+成功：HTTP 202，`{ data: TaskDetail, meta: { requestId, replayed } }`。data 字段：
+
+| 字段               | 类型                                                                                                                                                                                                                               | 含义                                                |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| errorMessage       | null / string                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentAttempt     | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentContent     | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentReview      | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentApproval    | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentPublication | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| latestReflection   | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| workLock           | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| actions            | object                                                                                                                                                                                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| account            | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| agentExecution     | object                                                                                                                                                                                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| task               | Task                                                                                                                                                                                                                               | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| execution          | null / "failed" / "running" / "queued" / "cancelled" / "awaiting_clarification" / "awaiting_selection" / "awaiting_materials" / "awaiting_analysis" / "awaiting_research_retry" / "awaiting_content" / "manual_required" / "ready" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| approval           | "approved" / "invalidated" / "not_requested" / "pending"                                                                                                                                                                           | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| publication        | "failed" / "published" / "verification_required" / "awaiting_manual" / "publishing" / "not_published"                                                                                                                              | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| reflection         | "completed" / "failed" / "processing" / "not_triggered"                                                                                                                                                                            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentStep        | null / string                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+
+重复与并发：须 Idempotency-Key；同键同请求重放原结果，同键不同请求 409；不同键仍校验资源唯一性。
+
+超时与失败：遵循 [统一故障协议](api-contract.md#故障与冲突协议)；发布相关写入不自动重发。错误体始终为 ApiError；所有未满足前置条件的操作保持业务原状态。
+
+转换：无业务状态转换。审计：research.gaps_accepted_and_continued。验收：D9-TX-16（关联设计，不表示已验收）。
+
 ## terminateTask
 
 `POST /api/v1/tasks/:taskId/terminate` — 终止任务并阻止后续发布。
@@ -937,25 +1417,25 @@ JSON 请求体（未列字段拒绝）：
 
 成功：HTTP 202，`{ data: TaskDetail, meta: { requestId, replayed } }`。data 字段：
 
-| 字段               | 类型                                                                                                                                                                             | 含义                                                |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| errorMessage       | null / string                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentAttempt     | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentContent     | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentReview      | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentApproval    | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentPublication | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| latestReflection   | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| workLock           | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| actions            | object                                                                                                                                                                           | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| account            | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| agentExecution     | object                                                                                                                                                                           | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| task               | Task                                                                                                                                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| execution          | null / "failed" / "awaiting_clarification" / "awaiting_selection" / "awaiting_materials" / "awaiting_content" / "queued" / "running" / "manual_required" / "ready" / "cancelled" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| approval           | "approved" / "invalidated" / "not_requested" / "pending"                                                                                                                         | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| publication        | "failed" / "awaiting_manual" / "publishing" / "verification_required" / "published" / "not_published"                                                                            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| reflection         | "completed" / "failed" / "processing" / "not_triggered"                                                                                                                          | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentStep        | null / string                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| 字段               | 类型                                                                                                                                                                                                                               | 含义                                                |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| errorMessage       | null / string                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentAttempt     | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentContent     | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentReview      | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentApproval    | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentPublication | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| latestReflection   | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| workLock           | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| actions            | object                                                                                                                                                                                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| account            | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| agentExecution     | object                                                                                                                                                                                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| task               | Task                                                                                                                                                                                                                               | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| execution          | null / "failed" / "running" / "queued" / "cancelled" / "awaiting_clarification" / "awaiting_selection" / "awaiting_materials" / "awaiting_analysis" / "awaiting_research_retry" / "awaiting_content" / "manual_required" / "ready" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| approval           | "approved" / "invalidated" / "not_requested" / "pending"                                                                                                                                                                           | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| publication        | "failed" / "published" / "verification_required" / "awaiting_manual" / "publishing" / "not_published"                                                                                                                              | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| reflection         | "completed" / "failed" / "processing" / "not_triggered"                                                                                                                                                                            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentStep        | null / string                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 
 重复与并发：须 Idempotency-Key；同键同请求重放原结果，同键不同请求 409；不同键仍校验资源唯一性。
 
@@ -985,25 +1465,25 @@ JSON 请求体（未列字段拒绝）：
 
 成功：HTTP 201，`{ data: TaskDetail, meta: { requestId, replayed } }`。data 字段：
 
-| 字段               | 类型                                                                                                                                                                             | 含义                                                |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| errorMessage       | null / string                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentAttempt     | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentContent     | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentReview      | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentApproval    | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentPublication | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| latestReflection   | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| workLock           | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| actions            | object                                                                                                                                                                           | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| account            | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| agentExecution     | object                                                                                                                                                                           | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| task               | Task                                                                                                                                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| execution          | null / "failed" / "awaiting_clarification" / "awaiting_selection" / "awaiting_materials" / "awaiting_content" / "queued" / "running" / "manual_required" / "ready" / "cancelled" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| approval           | "approved" / "invalidated" / "not_requested" / "pending"                                                                                                                         | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| publication        | "failed" / "awaiting_manual" / "publishing" / "verification_required" / "published" / "not_published"                                                                            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| reflection         | "completed" / "failed" / "processing" / "not_triggered"                                                                                                                          | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentStep        | null / string                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| 字段               | 类型                                                                                                                                                                                                                               | 含义                                                |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| errorMessage       | null / string                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentAttempt     | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentContent     | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentReview      | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentApproval    | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentPublication | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| latestReflection   | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| workLock           | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| actions            | object                                                                                                                                                                                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| account            | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| agentExecution     | object                                                                                                                                                                                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| task               | Task                                                                                                                                                                                                                               | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| execution          | null / "failed" / "running" / "queued" / "cancelled" / "awaiting_clarification" / "awaiting_selection" / "awaiting_materials" / "awaiting_analysis" / "awaiting_research_retry" / "awaiting_content" / "manual_required" / "ready" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| approval           | "approved" / "invalidated" / "not_requested" / "pending"                                                                                                                                                                           | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| publication        | "failed" / "published" / "verification_required" / "awaiting_manual" / "publishing" / "not_published"                                                                                                                              | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| reflection         | "completed" / "failed" / "processing" / "not_triggered"                                                                                                                                                                            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentStep        | null / string                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 
 重复与并发：须 Idempotency-Key；同键同请求重放原结果，同键不同请求 409；不同键仍校验资源唯一性。
 
@@ -1053,21 +1533,25 @@ JSON 请求体（未列字段拒绝）：
 
 成功：HTTP 200，`{ data: ContentVersion, meta: { requestId, replayed } }`。data 字段：
 
-| 字段            | 类型               | 含义                                                |
-| --------------- | ------------------ | --------------------------------------------------- |
-| id              | string             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| taskId          | string             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| originAttemptId | null / string      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| parentVersionId | null / string      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| versionNo       | number             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| body            | string             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| contentHash     | string             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| sourceKind      | "agent" / "manual" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| revisionRoundId | null / string      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| sourceRefs      | SourceRef[]        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| usedMemoryRefs  | MemoryRef[]        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| createdBy       | string             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| createdAt       | string             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| 字段                | 类型               | 含义                                                |
+| ------------------- | ------------------ | --------------------------------------------------- |
+| plan                | null / object      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| planHash            | null / string      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| revisionRound       | null / number      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| memoryInvalidatedAt | null / string      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| id                  | string             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| taskId              | string             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| originAttemptId     | null / string      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| parentVersionId     | null / string      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| versionNo           | number             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| body                | string             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| contentHash         | string             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| sourceKind          | "agent" / "manual" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| revisionRoundId     | null / string      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| sourceRefs          | SourceRef[]        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| usedMemoryRefs      | MemoryRef[]        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| createdBy           | string             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| createdAt           | string             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 
 重复与并发：只读，可重试；分页使用不透明游标。
 
@@ -1112,7 +1596,7 @@ JSON 请求体（未列字段拒绝）：
 
 权限：admin / operator。
 
-前置条件与业务校验：同团队；任务 open、无工作槽、无取消意图、无发布锁；原子比较 expectedRevision。同时比较当前版本 ID（首次为 null）；正文非全空，不 trim 或归一化实际发送正文；格式问题允许保存，但阻断审核/批准/发布。
+前置条件与业务校验：同团队；任务 open、无工作槽、无取消意图、无发布锁；原子比较 expectedRevision。同时比较当前版本 ID（首次为 null）；仅纯文案版本可经本入口编辑，图文策划包含标题与研究引用；正文非全空，不 trim 或归一化实际发送正文；格式问题允许保存，但阻断审核/批准/发布。
 
 路径字段：`taskId` 均必填，为 1—128 位不透明 ID，仅字母、数字、下划线、连字符；逐级校验对象同属团队/任务。
 
@@ -1146,7 +1630,7 @@ JSON 请求体（未列字段拒绝）：
 
 权限：admin / operator。
 
-前置条件与业务校验：同团队；任务 open、无工作槽、无取消意图、无发布锁；原子比较 expectedRevision。当前人工版；同步检查字符数、纯文案与当前禁止词，可附加 subjectiveNote 记录人工主观意见；冻结版本与配置，只审核不重写、不调用 Agent；同键同请求重放原结果。
+前置条件与业务校验：同团队；任务 open、无工作槽、无取消意图、无发布锁；原子比较 expectedRevision。纯文案人工版同步检查字符数、格式与禁止词；曾审核通过并批准、因账号/配置变更失效且未改动的完整策划，可按当前账号复核策划文案的禁止词，不套用280字符限制、不重建策划；原模型审核及批准历史保留，不能跳过未通过的Review。可附加subjectiveNote；只复核不批准、不调用Agent；同键同请求重放原结果。
 
 路径字段：`taskId` 均必填，为 1—128 位不透明 ID，仅字母、数字、下划线、连字符；逐级校验对象同属团队/任务。
 
@@ -1170,7 +1654,7 @@ JSON 请求体（未列字段拒绝）：
 | trigger          | "initial_generation" / "manual_submit"                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 | inputVersionId   | string                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 | currentVersionId | string                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| status           | "completed" / "failed" / "queued" / "running" / "cancelled" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| status           | "completed" / "failed" / "running" / "queued" / "cancelled" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 | records          | ReviewRecord[]                                              | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 | requestedBy      | string                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 | configVersion    | number                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
@@ -1234,7 +1718,7 @@ JSON 请求体（未列字段拒绝）：
 | trigger          | "initial_generation" / "manual_submit"                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 | inputVersionId   | string                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 | currentVersionId | string                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| status           | "completed" / "failed" / "queued" / "running" / "cancelled" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| status           | "completed" / "failed" / "running" / "queued" / "cancelled" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 | records          | ReviewRecord[]                                              | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 | requestedBy      | string                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 | configVersion    | number                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
@@ -1269,25 +1753,25 @@ JSON 请求体（未列字段拒绝）：
 
 成功：HTTP 202，`{ data: TaskDetail, meta: { requestId, replayed } }`。data 字段：
 
-| 字段               | 类型                                                                                                                                                                             | 含义                                                |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| errorMessage       | null / string                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentAttempt     | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentContent     | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentReview      | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentApproval    | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentPublication | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| latestReflection   | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| workLock           | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| actions            | object                                                                                                                                                                           | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| account            | null / object                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| agentExecution     | object                                                                                                                                                                           | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| task               | Task                                                                                                                                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| execution          | null / "failed" / "awaiting_clarification" / "awaiting_selection" / "awaiting_materials" / "awaiting_content" / "queued" / "running" / "manual_required" / "ready" / "cancelled" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| approval           | "approved" / "invalidated" / "not_requested" / "pending"                                                                                                                         | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| publication        | "failed" / "awaiting_manual" / "publishing" / "verification_required" / "published" / "not_published"                                                                            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| reflection         | "completed" / "failed" / "processing" / "not_triggered"                                                                                                                          | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| currentStep        | null / string                                                                                                                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| 字段               | 类型                                                                                                                                                                                                                               | 含义                                                |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| errorMessage       | null / string                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentAttempt     | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentContent     | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentReview      | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentApproval    | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentPublication | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| latestReflection   | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| workLock           | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| actions            | object                                                                                                                                                                                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| account            | null / object                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| agentExecution     | object                                                                                                                                                                                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| task               | Task                                                                                                                                                                                                                               | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| execution          | null / "failed" / "running" / "queued" / "cancelled" / "awaiting_clarification" / "awaiting_selection" / "awaiting_materials" / "awaiting_analysis" / "awaiting_research_retry" / "awaiting_content" / "manual_required" / "ready" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| approval           | "approved" / "invalidated" / "not_requested" / "pending"                                                                                                                                                                           | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| publication        | "failed" / "published" / "verification_required" / "awaiting_manual" / "publishing" / "not_published"                                                                                                                              | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| reflection         | "completed" / "failed" / "processing" / "not_triggered"                                                                                                                                                                            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| currentStep        | null / string                                                                                                                                                                                                                      | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 
 重复与并发：须 Idempotency-Key；同键同请求重放原结果，同键不同请求 409；不同键仍校验资源唯一性。
 
@@ -1492,7 +1976,7 @@ JSON 请求体（未列字段拒绝）：
 
 权限：admin / operator。
 
-前置条件与业务校验：awaiting_manual；dispatchId、账号及版本须绑定原交接；published 须提供实际账号 UID、实际正文、微博单条链接，服务端计算摘要并核对链接账号，manualConfirmed=true 才能成功。差异或未确认进入待核实；not_published 须原因、manualConfirmed=true 和 previousDispatchFenced=true；人工填写的观察资料作为证据保存，evidenceIds 可为空。
+前置条件与业务校验：awaiting_manual；dispatchId、账号及版本须绑定原交接；published 须提供实际抖音账号标识、实际正文和抖音单条作品链接；服务端计算摘要并核对账号标识，manualConfirmed=true 才能成功。差异或未确认进入待核实；not_published 须原因、manualConfirmed=true 和 previousDispatchFenced=true；人工填写的观察资料作为证据保存，evidenceIds 可为空。
 
 路径字段：`taskId`、`operationId` 均必填，为 1—128 位不透明 ID，仅字母、数字、下划线、连字符；逐级校验对象同属团队/任务。
 
@@ -1500,22 +1984,22 @@ JSON 请求体（未列字段拒绝）：
 
 JSON 请求体（未列字段拒绝）：
 
-| 字段                   | 必填 | 类型                                      | 校验                                     |
-| ---------------------- | ---- | ----------------------------------------- | ---------------------------------------- |
-| expectedRevision       | 是   | integer                                   | 最小 1；最大 9007199254740991            |
-| contentVersionId       | 是   | string                                    | 最短 1；最长 128；匹配 ^[A-Za-z0-9_-]+$  |
-| dispatchId             | 是   | string                                    | 最短 1；最长 128；匹配 ^[A-Za-z0-9_-]+$  |
-| accountId              | 是   | string                                    | 最短 1；最长 128；匹配 ^[A-Za-z0-9_-]+$  |
-| conclusion             | 是   | "published" / "not_published" / "unknown" | 见业务前置条件                           |
-| platformPostId         | 否   | string                                    | 最短 1；最长 128                         |
-| url                    | 否   | string                                    | 最短 1；最长 2048；格式 uri              |
-| observedContentHash    | 否   | string                                    | 匹配 ^[a-f0-9]{64}$                      |
-| evidenceIds            | 是   | string[]                                  | 最少项 0；最多项 100                     |
-| observedAccountUid     | 否   | string                                    | 最短 1；最长 20；匹配 ^[1-9][0-9]{0,19}$ |
-| observedBody           | 否   | string                                    | 最短 0；最长 20000                       |
-| manualConfirmed        | 否   | boolean                                   | 见业务前置条件                           |
-| note                   | 是   | string                                    | 最短 1；最长 2000                        |
-| previousDispatchFenced | 否   | boolean                                   | 见业务前置条件                           |
+| 字段                   | 必填 | 类型                                      | 校验                                          |
+| ---------------------- | ---- | ----------------------------------------- | --------------------------------------------- |
+| expectedRevision       | 是   | integer                                   | 最小 1；最大 9007199254740991                 |
+| contentVersionId       | 是   | string                                    | 最短 1；最长 128；匹配 ^[A-Za-z0-9_-]+$       |
+| dispatchId             | 是   | string                                    | 最短 1；最长 128；匹配 ^[A-Za-z0-9_-]+$       |
+| accountId              | 是   | string                                    | 最短 1；最长 128；匹配 ^[A-Za-z0-9_-]+$       |
+| conclusion             | 是   | "published" / "not_published" / "unknown" | 见业务前置条件                                |
+| platformPostId         | 否   | string                                    | 最短 1；最长 128                              |
+| url                    | 否   | string                                    | 最短 1；最长 2048；格式 uri                   |
+| observedContentHash    | 否   | string                                    | 匹配 ^[a-f0-9]{64}$                           |
+| evidenceIds            | 是   | string[]                                  | 最少项 0；最多项 100                          |
+| observedAccountId      | 否   | string                                    | 最短 1；最长 128；匹配 ^[A-Za-z0-9_-]{1,128}$ |
+| observedBody           | 否   | string                                    | 最短 0；最长 20000                            |
+| manualConfirmed        | 否   | boolean                                   | 见业务前置条件                                |
+| note                   | 是   | string                                    | 最短 1；最长 2000                             |
+| previousDispatchFenced | 否   | boolean                                   | 见业务前置条件                                |
 
 成功：HTTP 202，`{ data: Publication, meta: { requestId, replayed } }`。data 字段：
 
@@ -1536,7 +2020,7 @@ JSON 请求体（未列字段拒绝）：
 
 权限：admin / operator。
 
-前置条件与业务校验：verification_required，或已发布后补充证据；证据归属原发送。实际账号、原文和链接匹配且 manualConfirmed=true 才能确认成功；not_published 须明确原因及 manualConfirmed=true、previousDispatchFenced=true；unknown/差异继续锁定。已发布后矛盾证据只追加、不撤销成功事实。method 由服务端记为 manual；不访问微博自动核实。
+前置条件与业务校验：verification_required，或已发布后补充证据；证据归属原发送。实际账号、原文和链接匹配且 manualConfirmed=true 才能确认成功；not_published 须明确原因及 manualConfirmed=true、previousDispatchFenced=true；unknown/差异继续锁定。已发布后矛盾证据只追加、不撤销成功事实。method 由服务端记为 manual；不访问抖音自动核实。
 
 路径字段：`taskId`、`operationId` 均必填，为 1—128 位不透明 ID，仅字母、数字、下划线、连字符；逐级校验对象同属团队/任务。
 
@@ -1544,22 +2028,22 @@ JSON 请求体（未列字段拒绝）：
 
 JSON 请求体（未列字段拒绝）：
 
-| 字段                   | 必填 | 类型                                      | 校验                                     |
-| ---------------------- | ---- | ----------------------------------------- | ---------------------------------------- |
-| expectedRevision       | 是   | integer                                   | 最小 1；最大 9007199254740991            |
-| contentVersionId       | 是   | string                                    | 最短 1；最长 128；匹配 ^[A-Za-z0-9_-]+$  |
-| dispatchId             | 是   | string                                    | 最短 1；最长 128；匹配 ^[A-Za-z0-9_-]+$  |
-| accountId              | 是   | string                                    | 最短 1；最长 128；匹配 ^[A-Za-z0-9_-]+$  |
-| conclusion             | 是   | "published" / "not_published" / "unknown" | 见业务前置条件                           |
-| platformPostId         | 否   | string                                    | 最短 1；最长 128                         |
-| url                    | 否   | string                                    | 最短 1；最长 2048；格式 uri              |
-| observedContentHash    | 否   | string                                    | 匹配 ^[a-f0-9]{64}$                      |
-| evidenceIds            | 是   | string[]                                  | 最少项 0；最多项 100                     |
-| observedAccountUid     | 否   | string                                    | 最短 1；最长 20；匹配 ^[1-9][0-9]{0,19}$ |
-| observedBody           | 否   | string                                    | 最短 0；最长 20000                       |
-| manualConfirmed        | 否   | boolean                                   | 见业务前置条件                           |
-| note                   | 是   | string                                    | 最短 1；最长 2000                        |
-| previousDispatchFenced | 否   | boolean                                   | 见业务前置条件                           |
+| 字段                   | 必填 | 类型                                      | 校验                                          |
+| ---------------------- | ---- | ----------------------------------------- | --------------------------------------------- |
+| expectedRevision       | 是   | integer                                   | 最小 1；最大 9007199254740991                 |
+| contentVersionId       | 是   | string                                    | 最短 1；最长 128；匹配 ^[A-Za-z0-9_-]+$       |
+| dispatchId             | 是   | string                                    | 最短 1；最长 128；匹配 ^[A-Za-z0-9_-]+$       |
+| accountId              | 是   | string                                    | 最短 1；最长 128；匹配 ^[A-Za-z0-9_-]+$       |
+| conclusion             | 是   | "published" / "not_published" / "unknown" | 见业务前置条件                                |
+| platformPostId         | 否   | string                                    | 最短 1；最长 128                              |
+| url                    | 否   | string                                    | 最短 1；最长 2048；格式 uri                   |
+| observedContentHash    | 否   | string                                    | 匹配 ^[a-f0-9]{64}$                           |
+| evidenceIds            | 是   | string[]                                  | 最少项 0；最多项 100                          |
+| observedAccountId      | 否   | string                                    | 最短 1；最长 128；匹配 ^[A-Za-z0-9_-]{1,128}$ |
+| observedBody           | 否   | string                                    | 最短 0；最长 20000                            |
+| manualConfirmed        | 否   | boolean                                   | 见业务前置条件                                |
+| note                   | 是   | string                                    | 最短 1；最长 2000                             |
+| previousDispatchFenced | 否   | boolean                                   | 见业务前置条件                                |
 
 成功：HTTP 202，`{ data: Publication, meta: { requestId, replayed } }`。data 字段：
 
@@ -1612,13 +2096,287 @@ JSON 请求体（未列字段拒绝）：
 
 转换：P12。审计：publication.retry_requested。验收：AC-06、AC-07、AC-14（关联设计，不表示已验收）。
 
-## listMemories
+## getPreferenceSuggestions
 
-`GET /api/v1/memories` — 按类型、用途、状态查询记忆。
+`GET /api/v1/tasks/:taskId/preference-suggestions` — 读取自动整理的账号偏好建议及来源原文。
 
 权限：admin / operator。
 
-前置条件与业务校验：服务端团队隔离；creation 仅 active 非候选且范围适用，冲突用途筛选返回 422；每次按业务库当前版本复核；deleted 仅 management 返回无正文 tombstone。
+前置条件与业务校验：同团队；创建任务和提交澄清答复后后台自动整理，未确认建议不属于正式记忆；读取不触发模型调用。
+
+路径字段：`taskId` 均必填，为 1—128 位不透明 ID，仅字母、数字、下划线、连字符；逐级校验对象同属团队/任务。
+
+成功：HTTP 200，`{ data: PreferenceSuggestions, meta: { requestId, replayed } }`。data 字段：
+
+| 字段         | 类型                                                           | 含义                                                |
+| ------------ | -------------------------------------------------------------- | --------------------------------------------------- |
+| extractionId | null / string                                                  | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| status       | "succeeded" / "failed" / "running" / "unavailable" / "pending" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| suggestions  | PreferenceSuggestionView[]                                     | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| error        | null / string                                                  | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+
+重复与并发：只读，可重试；分页使用不透明游标。
+
+超时与失败：遵循 [统一故障协议](api-contract.md#故障与冲突协议)；发布相关写入不自动重发。错误体始终为 ApiError；所有未满足前置条件的操作保持业务原状态。
+
+转换：无业务状态转换。审计：访问日志。验收：AC-09（关联设计，不表示已验收）。
+
+## checkMemoryIndexes
+
+`POST /api/v1/memories/index-checks` — 手动核对并恢复账号记忆索引。
+
+权限：admin / operator。
+
+前置条件与业务校验：同团队；只入队，不在请求中调用嵌入。后台先完整核对再补写或清理；候选不入队，不恢复已删除正文。已终止的技术任务获得新一轮有界重试，累计次数保留。
+
+请求头：Idempotency-Key 必填，16—128 字符；X-CSRF-Token 必填（已过期退出会话例外）。
+
+JSON 请求体（未列字段拒绝）：
+
+| 字段      | 必填 | 类型   | 校验                                    |
+| --------- | ---- | ------ | --------------------------------------- |
+| accountId | 是   | string | 最短 1；最长 128；匹配 ^[A-Za-z0-9_-]+$ |
+
+成功：HTTP 202，`{ data: MemoryIndexCheck, meta: { requestId, replayed } }`。data 字段：
+
+| 字段        | 类型   | 含义                                                |
+| ----------- | ------ | --------------------------------------------------- |
+| queuedCount | number | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+
+重复与并发：须 Idempotency-Key；同键同请求重放原结果，同键不同请求 409；不同键仍校验资源唯一性。
+
+超时与失败：遵循 [统一故障协议](api-contract.md#故障与冲突协议)；发布相关写入不自动重发。错误体始终为 ApiError；所有未满足前置条件的操作保持业务原状态。
+
+转换：无业务状态转换。审计：memory.index_check_requested。验收：AC-09（关联设计，不表示已验收）。
+
+## createMemoryPreference
+
+`POST /api/v1/memories/preferences` — 显式保存账号偏好。
+
+权限：admin / operator。
+
+前置条件与业务校验：用户确认 Agent 整理的偏好建议；服务端核对任务和来源快照，正文、原话、角色用途从已验证的整理结果读取，不采信前端自填原话；记忆、版本、审计和同步意图同事务提交。
+
+请求头：Idempotency-Key 必填，16—128 字符；X-CSRF-Token 必填（已过期退出会话例外）。
+
+JSON 请求体（未列字段拒绝）：
+
+| 字段            | 必填 | 类型    | 校验                                                                                                                                                                                     |
+| --------------- | ---- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| accountId       | 是   | string  | 格式 uuid；匹配 ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}\|00000000-0000-0000-0000-000000000000\|ffffffff-ffff-ffff-ffff-ffffffffffff)$ |
+| extractionId    | 是   | string  | 格式 uuid；匹配 ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}\|00000000-0000-0000-0000-000000000000\|ffffffff-ffff-ffff-ffff-ffffffffffff)$ |
+| suggestionIndex | 是   | integer | 最小 0；最大 9007199254740991                                                                                                                                                            |
+| confirmed       | 是   | true    | 见业务前置条件                                                                                                                                                                           |
+| reason          | 是   | string  | 最短 1；最长 2000；匹配 \S                                                                                                                                                               |
+
+成功：HTTP 201，`{ data: MemoryMutation, meta: { requestId, replayed } }`。data 字段：
+
+| 字段    | 类型          | 含义                                                |
+| ------- | ------------- | --------------------------------------------------- |
+| memory  | Memory        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| syncJob | null / object | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+
+重复与并发：须 Idempotency-Key；同键同请求重放原结果，同键不同请求 409；不同键仍校验资源唯一性。
+
+超时与失败：遵循 [统一故障协议](api-contract.md#故障与冲突协议)；发布相关写入不自动重发。错误体始终为 ApiError；所有未满足前置条件的操作保持业务原状态。
+
+转换：无业务状态转换。审计：memory.preference_created。验收：AC-09（关联设计，不表示已验收）。
+
+## saveMemoryCandidate
+
+`POST /api/v1/tasks/:taskId/memory-candidates` — 显式保存候选经验。
+
+权限：admin / operator。
+
+前置条件与业务校验：任务、账号、证据和操作者同团队；核对结构化证据版本并保存快照及不确定性；候选仅存业务库，syncStatus=not_required，不创建向量同步任务；四个生产角色均不得召回候选。
+
+路径字段：`taskId` 均必填，为 1—128 位不透明 ID，仅字母、数字、下划线、连字符；逐级校验对象同属团队/任务。
+
+请求头：Idempotency-Key 必填，16—128 字符；X-CSRF-Token 必填（已过期退出会话例外）。
+
+JSON 请求体（未列字段拒绝）：
+
+| 字段               | 必填 | 类型                                                  | 校验                                                                                                                                                                                     |
+| ------------------ | ---- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| accountId          | 是   | string                                                | 格式 uuid；匹配 ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}\|00000000-0000-0000-0000-000000000000\|ffffffff-ffff-ffff-ffff-ffffffffffff)$ |
+| body               | 是   | string                                                | 最短 1；最长 10000；匹配 \S                                                                                                                                                              |
+| evidence           | 是   | object[]                                              | 最少项 1；最多项 100                                                                                                                                                                     |
+| evidence[].kind    | 是   | "research_result" / "content_version" / "publication" | 见业务前置条件                                                                                                                                                                           |
+| evidence[].id      | 是   | string                                                | 最短 1；最长 128                                                                                                                                                                         |
+| evidence[].version | 是   | string                                                | 最短 1；最长 128；匹配 \S                                                                                                                                                                |
+| uncertainties      | 是   | string[]                                              | 最少项 1；最多项 100                                                                                                                                                                     |
+| roles              | 是   | "supervisor" / "research" / "content" / "review"[]    | 最少项 1；最多项 4                                                                                                                                                                       |
+| purposes           | 是   | "reflection" / "experiment"[]                         | 最少项 1；最多项 2                                                                                                                                                                       |
+| reason             | 是   | string                                                | 最短 1；最长 2000；匹配 \S                                                                                                                                                               |
+
+成功：HTTP 201，`{ data: Memory, meta: { requestId, replayed } }`。data 字段：
+
+| 字段                | 类型                                                                      | 含义                                                |
+| ------------------- | ------------------------------------------------------------------------- | --------------------------------------------------- |
+| sourceTaskTitle     | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| confirmedByName     | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| confirmedExperience | null / object                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| lastSyncError       | null / object                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| cleanupStatus       | "failed" / "pending" / "not_required" / "history_retained"                | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| provenance          | MemoryProvenance                                                          | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| id                  | string                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| teamId              | string                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| accountId           | string                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| type                | "account_preference" / "task_fact" / "candidate" / "confirmed_experience" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| body                | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| version             | number                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| status              | "active" / "disabled" / "deleted"                                         | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| scope               | string                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| applicability       | Applicability                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| sourceTaskId        | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| sourceVersionId     | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| sourceReflectionId  | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| sourceCandidateId   | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| evidenceRefs        | SourceRef[]                                                               | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| uncertainties       | string[]                                                                  | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| confirmedBy         | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| confirmedAt         | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| confirmationReason  | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| confirmedVersion    | null / number                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| syncStatus          | "succeeded" / "failed" / "running" / "pending" / "not_required"           | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| deletedAt           | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| createdAt           | string                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| updatedAt           | string                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+
+重复与并发：须 Idempotency-Key；同键同请求重放原结果，同键不同请求 409；不同键仍校验资源唯一性。
+
+超时与失败：遵循 [统一故障协议](api-contract.md#故障与冲突协议)；发布相关写入不自动重发。错误体始终为 ApiError；所有未满足前置条件的操作保持业务原状态。
+
+转换：无业务状态转换。审计：memory.candidate_saved。验收：AC-09、AC-12（关联设计，不表示已验收）。
+
+## searchMemories
+
+`POST /api/v1/memories/search` — 人工语义搜索有效已确认经验。
+
+权限：admin / operator。
+
+前置条件与业务校验：人工管理语义搜索；账号和可选任务须属当前团队且匹配，role/purpose/taskId 仅作适用范围筛选，不授予 Agent 执行权。只返回 active、当前版本已确认且索引摘要复核通过的 confirmed_experience；不接受 types 扩大范围，候选/禁用/删除项排除。显式触发嵌入，最终正文仅来自业务库；no_results/index_not_ready/semantic_unavailable 分开表达。临时失败最多重试一次，查询正文不入审计。
+
+请求头：X-CSRF-Token 必填；校验 Origin；只读查询不要求 Idempotency-Key。
+
+JSON 请求体（未列字段拒绝）：
+
+| 字段      | 必填 | 类型                                             | 校验                                                                                                                                                                                     |
+| --------- | ---- | ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| accountId | 是   | string                                           | 格式 uuid；匹配 ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}\|00000000-0000-0000-0000-000000000000\|ffffffff-ffff-ffff-ffff-ffffffffffff)$ |
+| query     | 是   | string                                           | 最短 1；最长 4000                                                                                                                                                                        |
+| role      | 是   | "supervisor" / "research" / "content" / "review" | 见业务前置条件                                                                                                                                                                           |
+| purpose   | 是   | "creation" / "reflection" / "experiment"         | 见业务前置条件                                                                                                                                                                           |
+| taskId    | 是   | string / null                                    | 见业务前置条件                                                                                                                                                                           |
+
+成功：HTTP 200，`{ data: MemorySearch, meta: { requestId, replayed } }`。data 字段：
+
+| 字段                | 类型                                                             | 含义                                                |
+| ------------------- | ---------------------------------------------------------------- | --------------------------------------------------- |
+| items               | object[]                                                         | 当前分页结果                                        |
+| semanticUnavailable | boolean                                                          | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| reason              | null / "no_results" / "semantic_unavailable" / "index_not_ready" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+
+重复与并发：只读 POST，不保存查询幂等结果或要求 Idempotency-Key；每次显式请求可能产生嵌入费用，meta.replayed=false。临时检索失败至多自动重试一次。
+
+超时与失败：遵循 [统一故障协议](api-contract.md#故障与冲突协议)；发布相关写入不自动重发。错误体始终为 ApiError；所有未满足前置条件的操作保持业务原状态。
+
+转换：无业务状态转换。审计：memory.semantic_search（不记录查询正文）。验收：AC-09、AC-10（关联设计，不表示已验收）。
+
+## listMemoryVersions
+
+`GET /api/v1/memories/:memoryId/versions` — 查询记忆版本和确认历史。
+
+权限：admin / operator。
+
+前置条件与业务校验：同团队；按版本倒序；删除后只返回无正文的必要元数据；不得通过历史接口恢复正文。
+
+路径字段：`memoryId` 均必填，为 1—128 位不透明 ID，仅字母、数字、下划线、连字符；逐级校验对象同属团队/任务。
+
+查询参数（未列字段拒绝）：
+
+| 字段   | 必填 | 类型    | 校验             |
+| ------ | ---- | ------- | ---------------- |
+| cursor | 否   | string  | 最短 1；最长 512 |
+| limit  | 否   | integer | 最小 1；最大 100 |
+
+成功：HTTP 200，`{ data: MemoryVersions, meta: { requestId, replayed } }`。data 字段：
+
+| 字段       | 类型            | 含义                            |
+| ---------- | --------------- | ------------------------------- |
+| items      | MemoryVersion[] | 当前分页结果                    |
+| nextCursor | null / string   | 下一页不透明游标，null 表示结束 |
+
+重复与并发：只读，可重试；分页使用不透明游标。
+
+超时与失败：遵循 [统一故障协议](api-contract.md#故障与冲突协议)；发布相关写入不自动重发。错误体始终为 ApiError；所有未满足前置条件的操作保持业务原状态。
+
+转换：无业务状态转换。审计：访问日志。验收：AC-09、AC-10（关联设计，不表示已验收）。
+
+## getTaskWorkingMemory
+
+`GET /api/v1/tasks/:taskId/working-memory` — 读取当前任务有效工作记忆。
+
+权限：admin / operator。
+
+前置条件与业务校验：只聚合当前任务中有效、已采用的业务状态；不包含其他任务记录、旧授权或未采用输出；不复制长期记忆正文。
+
+路径字段：`taskId` 均必填，为 1—128 位不透明 ID，仅字母、数字、下划线、连字符；逐级校验对象同属团队/任务。
+
+成功：HTTP 200，`{ data: WorkingMemory, meta: { requestId, replayed } }`。data 字段：
+
+| 字段       | 类型     | 含义                                                |
+| ---------- | -------- | --------------------------------------------------- |
+| taskId     | string   | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| references | object[] | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+
+重复与并发：只读，可重试；分页使用不透明游标。
+
+超时与失败：遵循 [统一故障协议](api-contract.md#故障与冲突协议)；发布相关写入不自动重发。错误体始终为 ApiError；所有未满足前置条件的操作保持业务原状态。
+
+转换：无业务状态转换。审计：memory.working_context_read。验收：AC-09、AC-10（关联设计，不表示已验收）。
+
+## getTaskMemoryContext
+
+`GET /api/v1/tasks/:taskId/memory-context` — 查询执行轮次提供过的记忆及待重跑记录。
+
+权限：admin / operator。
+
+前置条件与业务校验：同团队；默认当前轮，可指定同任务历史轮。按时间及 ID 稳定分页，返回记忆版本/模型调用/交付标识、提供和撤销时间，不返回记忆正文或执行凭据。pending_runtime 表示已拦截并持久记录待重跑，尚未执行，不代表自动重跑成功。
+
+路径字段：`taskId` 均必填，为 1—128 位不透明 ID，仅字母、数字、下划线、连字符；逐级校验对象同属团队/任务。
+
+查询参数（未列字段拒绝）：
+
+| 字段      | 必填 | 类型    | 校验                                    |
+| --------- | ---- | ------- | --------------------------------------- |
+| cursor    | 否   | string  | 最短 1；最长 512                        |
+| limit     | 否   | integer | 最小 1；最大 100                        |
+| attemptId | 否   | string  | 最短 1；最长 128；匹配 ^[A-Za-z0-9_-]+$ |
+
+成功：HTTP 200，`{ data: TaskMemoryContext, meta: { requestId, replayed } }`。data 字段：
+
+| 字段                | 类型                       | 含义                                                |
+| ------------------- | -------------------------- | --------------------------------------------------- |
+| taskId              | string                     | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| attemptId           | null / string              | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| items               | MemoryContextRef[]         | 当前分页结果                                        |
+| nextCursor          | null / string              | 下一页不透明游标，null 表示结束                     |
+| reexecutionRequests | MemoryReexecutionRequest[] | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+
+重复与并发：只读，可重试；分页使用不透明游标。
+
+超时与失败：遵循 [统一故障协议](api-contract.md#故障与冲突协议)；发布相关写入不自动重发。错误体始终为 ApiError；所有未满足前置条件的操作保持业务原状态。
+
+转换：无业务状态转换。审计：访问日志。验收：AC-09、AC-10（关联设计，不表示已验收）。
+
+## listMemories
+
+`GET /api/v1/memories` — 人工管理列表与文字查找。
+
+权限：admin / operator。
+
+前置条件与业务校验：仅供人工管理，团队与账号隔离；query 为忽略大小写的字面子串（%/_ 不作通配符），匹配记忆 ID、类型及未删除正文。覆盖候选和禁用项，不调用嵌入；deleted 只匹配保留的 ID/类型元数据，不搜索历史正文或来源副本。筛选及 query 绑定稳定游标。Agent 仍走私有执行权检索入口。
 
 查询参数（未列字段拒绝）：
 
@@ -1627,7 +2385,8 @@ JSON 请求体（未列字段拒绝）：
 | cursor    | 否   | string                                                                    | 最短 1；最长 512                        |
 | limit     | 否   | integer                                                                   | 最小 1；最大 100                        |
 | accountId | 是   | string                                                                    | 最短 1；最长 128；匹配 ^[A-Za-z0-9_-]+$ |
-| purpose   | 是   | "creation" / "reflection" / "experiment" / "management"                   | 见业务前置条件                          |
+| purpose   | 是   | "management"                                                              | 见业务前置条件                          |
+| query     | 否   | string                                                                    | 最短 1；最长 4000                       |
 | type      | 否   | "account_preference" / "task_fact" / "candidate" / "confirmed_experience" | 见业务前置条件                          |
 | status    | 否   | "active" / "disabled" / "deleted"                                         | 见业务前置条件                          |
 
@@ -1656,29 +2415,37 @@ JSON 请求体（未列字段拒绝）：
 
 成功：HTTP 200，`{ data: Memory, meta: { requestId, replayed } }`。data 字段：
 
-| 字段               | 类型                                                                      | 含义                                                |
-| ------------------ | ------------------------------------------------------------------------- | --------------------------------------------------- |
-| id                 | string                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| teamId             | string                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| accountId          | string                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| type               | "account_preference" / "task_fact" / "candidate" / "confirmed_experience" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| body               | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| version            | number                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| status             | "active" / "disabled" / "deleted"                                         | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| scope              | string                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| sourceTaskId       | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| sourceVersionId    | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| sourceReflectionId | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| sourceCandidateId  | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| evidenceRefs       | SourceRef[]                                                               | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| uncertainties      | string[]                                                                  | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| confirmedBy        | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| confirmedAt        | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| confirmationReason | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| syncStatus         | "succeeded" / "failed" / "running" / "pending"                            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| deletedAt          | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| createdAt          | string                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| updatedAt          | string                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| 字段                | 类型                                                                      | 含义                                                |
+| ------------------- | ------------------------------------------------------------------------- | --------------------------------------------------- |
+| sourceTaskTitle     | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| confirmedByName     | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| confirmedExperience | null / object                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| lastSyncError       | null / object                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| cleanupStatus       | "failed" / "pending" / "not_required" / "history_retained"                | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| provenance          | MemoryProvenance                                                          | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| id                  | string                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| teamId              | string                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| accountId           | string                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| type                | "account_preference" / "task_fact" / "candidate" / "confirmed_experience" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| body                | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| version             | number                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| status              | "active" / "disabled" / "deleted"                                         | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| scope               | string                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| applicability       | Applicability                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| sourceTaskId        | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| sourceVersionId     | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| sourceReflectionId  | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| sourceCandidateId   | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| evidenceRefs        | SourceRef[]                                                               | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| uncertainties       | string[]                                                                  | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| confirmedBy         | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| confirmedAt         | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| confirmationReason  | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| confirmedVersion    | null / number                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| syncStatus          | "succeeded" / "failed" / "running" / "pending" / "not_required"           | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| deletedAt           | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| createdAt           | string                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| updatedAt           | string                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 
 重复与并发：只读，可重试；分页使用不透明游标。
 
@@ -1686,47 +2453,13 @@ JSON 请求体（未列字段拒绝）：
 
 转换：无业务状态转换。审计：访问日志。验收：AC-09（关联设计，不表示已验收）。
 
-## editMemory
-
-`PATCH /api/v1/memories/:memoryId` — 编辑记忆，创建新业务版本。
-
-权限：admin / operator。
-
-前置条件与业务校验：active/disabled；版本匹配；不允许直接改 type/确认信息；编辑不改变候选类型或自动创建正式策略；已确认经验范围不得超出已有人工确认范围；旧索引版本不能召回。
-
-路径字段：`memoryId` 均必填，为 1—128 位不透明 ID，仅字母、数字、下划线、连字符；逐级校验对象同属团队/任务。
-
-请求头：Idempotency-Key 必填，16—128 字符；X-CSRF-Token 必填（已过期退出会话例外）。
-
-JSON 请求体（未列字段拒绝）：
-
-| 字段            | 必填 | 类型    | 校验                          |
-| --------------- | ---- | ------- | ----------------------------- |
-| expectedVersion | 是   | integer | 最小 1；最大 9007199254740991 |
-| body            | 是   | string  | 最短 1；最长 10000            |
-| scope           | 是   | string  | 最短 1；最长 1000             |
-| reason          | 是   | string  | 最短 1；最长 2000             |
-
-成功：HTTP 200，`{ data: MemoryMutation, meta: { requestId, replayed } }`。data 字段：
-
-| 字段    | 类型          | 含义                                                |
-| ------- | ------------- | --------------------------------------------------- |
-| memory  | Memory        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| syncJob | MemorySyncJob | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-
-重复与并发：须 Idempotency-Key；同键同请求重放原结果，同键不同请求 409；不同键仍校验资源唯一性。
-
-超时与失败：遵循 [统一故障协议](api-contract.md#故障与冲突协议)；发布相关写入不自动重发。错误体始终为 ApiError；所有未满足前置条件的操作保持业务原状态。
-
-转换：M05。审计：memory.edited。验收：AC-09（关联设计，不表示已验收）。
-
 ## setMemoryAvailability
 
 `POST /api/v1/memories/:memoryId/availability` — 明确禁用或启用记忆。
 
 权限：admin / operator。
 
-前置条件与业务校验：未 deleted；匹配版本；立即按新可用性过滤；启用不升级候选；同状态返回原对象不建多余同步。
+前置条件与业务校验：正文与范围不可编辑；匹配治理版本，状态变化创建新治理版本，延续原正文确认且不要求重确认；已删除不可启用；候选不进向量库；同状态不建多余版本或同步。
 
 路径字段：`memoryId` 均必填，为 1—128 位不透明 ID，仅字母、数字、下划线、连字符；逐级校验对象同属团队/任务。
 
@@ -1734,18 +2467,18 @@ JSON 请求体（未列字段拒绝）：
 
 JSON 请求体（未列字段拒绝）：
 
-| 字段            | 必填 | 类型                  | 校验                          |
-| --------------- | ---- | --------------------- | ----------------------------- |
-| expectedVersion | 是   | integer               | 最小 1；最大 9007199254740991 |
-| status          | 是   | "active" / "disabled" | 见业务前置条件                |
-| reason          | 是   | string                | 最短 1；最长 2000             |
+| 字段            | 必填 | 类型                  | 校验                       |
+| --------------- | ---- | --------------------- | -------------------------- |
+| expectedVersion | 是   | integer               | 最大 9007199254740991      |
+| status          | 是   | "active" / "disabled" | 见业务前置条件             |
+| reason          | 是   | string                | 最短 1；最长 2000；匹配 \S |
 
 成功：HTTP 200，`{ data: MemoryMutation, meta: { requestId, replayed } }`。data 字段：
 
 | 字段    | 类型          | 含义                                                |
 | ------- | ------------- | --------------------------------------------------- |
 | memory  | Memory        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| syncJob | MemorySyncJob | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| syncJob | null / object | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 
 重复与并发：须 Idempotency-Key；同键同请求重放原结果，同键不同请求 409；不同键仍校验资源唯一性。
 
@@ -1767,18 +2500,18 @@ JSON 请求体（未列字段拒绝）：
 
 JSON 请求体（未列字段拒绝）：
 
-| 字段            | 必填 | 类型    | 校验                          |
-| --------------- | ---- | ------- | ----------------------------- |
-| expectedVersion | 是   | integer | 最小 1；最大 9007199254740991 |
-| confirmed       | 是   | true    | 见业务前置条件                |
-| reason          | 是   | string  | 最短 1；最长 2000             |
+| 字段            | 必填 | 类型    | 校验                       |
+| --------------- | ---- | ------- | -------------------------- |
+| expectedVersion | 是   | integer | 最大 9007199254740991      |
+| confirmed       | 是   | true    | 见业务前置条件             |
+| reason          | 是   | string  | 最短 1；最长 2000；匹配 \S |
 
 成功：HTTP 200，`{ data: MemoryMutation, meta: { requestId, replayed } }`。data 字段：
 
 | 字段    | 类型          | 含义                                                |
 | ------- | ------------- | --------------------------------------------------- |
 | memory  | Memory        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| syncJob | MemorySyncJob | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| syncJob | null / object | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 
 重复与并发：须 Idempotency-Key；同键同请求重放原结果，同键不同请求 409；不同键仍校验资源唯一性。
 
@@ -1792,7 +2525,7 @@ JSON 请求体（未列字段拒绝）：
 
 权限：admin / operator。
 
-前置条件与业务校验：候选 active；证据/范围明确；保留原候选，以(sourceCandidateId,candidateVersion)防重；不自动更改正式配置。
+前置条件与业务校验：候选 active；证据/范围明确；首次确认创建独立经验并保留候选；同一不可变候选不因启禁用增版而重复生成经验，范围或证据冲突返回409；不自动更改正式配置。
 
 路径字段：`memoryId` 均必填，为 1—128 位不透明 ID，仅字母、数字、下划线、连字符；逐级校验对象同属团队/任务。
 
@@ -1800,12 +2533,16 @@ JSON 请求体（未列字段拒绝）：
 
 JSON 请求体（未列字段拒绝）：
 
-| 字段            | 必填 | 类型     | 校验                          |
-| --------------- | ---- | -------- | ----------------------------- |
-| expectedVersion | 是   | integer  | 最小 1；最大 9007199254740991 |
-| reason          | 是   | string   | 最短 1；最长 2000             |
-| scope           | 是   | string   | 最短 1；最长 1000             |
-| evidenceIds     | 是   | string[] | 最少项 1；最多项 100          |
+| 字段               | 必填 | 类型                                                  | 校验                       |
+| ------------------ | ---- | ----------------------------------------------------- | -------------------------- |
+| expectedVersion    | 是   | integer                                               | 最大 9007199254740991      |
+| confirmed          | 是   | true                                                  | 见业务前置条件             |
+| reason             | 是   | string                                                | 最短 1；最长 2000；匹配 \S |
+| applicability      | 是   | object                                                | 见业务前置条件             |
+| evidence           | 是   | object[]                                              | 最少项 1；最多项 100       |
+| evidence[].kind    | 是   | "research_result" / "content_version" / "publication" | 见业务前置条件             |
+| evidence[].id      | 是   | string                                                | 最短 1；最长 128           |
+| evidence[].version | 是   | string                                                | 最短 1；最长 128；匹配 \S  |
 
 成功：HTTP 201，`{ data: ConfirmedMemory, meta: { requestId, replayed } }`。data 字段：
 
@@ -1871,18 +2608,21 @@ JSON 请求体（未列字段拒绝）：
 
 成功：HTTP 202，`{ data: SyncJob, meta: { requestId, replayed } }`。data 字段：
 
-| 字段          | 类型                                           | 含义                                                |
-| ------------- | ---------------------------------------------- | --------------------------------------------------- |
-| id            | string                                         | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| memoryId      | string                                         | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| targetVersion | number                                         | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| action        | "delete" / "upsert" / "disable"                | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| status        | "succeeded" / "failed" / "running" / "pending" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| targetScopes  | string[]                                       | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| attemptCount  | number                                         | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| lastError     | null / object                                  | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| createdAt     | string                                         | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| finishedAt    | null / string                                  | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| 字段           | 类型                                           | 含义                                                |
+| -------------- | ---------------------------------------------- | --------------------------------------------------- |
+| id             | string                                         | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| memoryId       | string                                         | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| targetVersion  | number                                         | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| action         | "delete" / "upsert" / "disable" / "cleanup"    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| status         | "succeeded" / "failed" / "running" / "pending" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| targetScopes   | string[]                                       | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| attemptCount   | number                                         | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| lastError      | null / object                                  | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| leaseOwner     | null / string                                  | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| leaseToken     | null / string                                  | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| leaseExpiresAt | null / string                                  | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| createdAt      | string                                         | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| finishedAt     | null / string                                  | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 
 重复与并发：须 Idempotency-Key；同键同请求重放原结果，同键不同请求 409；不同键仍校验资源唯一性。
 
@@ -1904,15 +2644,15 @@ JSON 请求体（未列字段拒绝）：
 
 JSON 请求体（未列字段拒绝）：
 
-| 字段               | 必填 | 类型          | 校验                                     |
-| ------------------ | ---- | ------------- | ---------------------------------------- |
-| expectedRevision   | 是   | integer       | 最小 1；最大 9007199254740991            |
-| contentVersionId   | 是   | string / null | 最短 1；最长 128；匹配 ^[A-Za-z0-9_-]+$  |
-| attemptId          | 是   | string        | 最短 1；最长 128；匹配 ^[A-Za-z0-9_-]+$  |
-| evidenceIds        | 是   | string[]      | 最少项 0；最多项 100                     |
-| observedAccountUid | 是   | string        | 最短 1；最长 20；匹配 ^[1-9][0-9]{0,19}$ |
-| observedBody       | 是   | string        | 最短 0；最长 20000                       |
-| manualConfirmed    | 是   | boolean       | 见业务前置条件                           |
+| 字段              | 必填 | 类型          | 校验                                          |
+| ----------------- | ---- | ------------- | --------------------------------------------- |
+| expectedRevision  | 是   | integer       | 最小 1；最大 9007199254740991                 |
+| contentVersionId  | 是   | string / null | 最短 1；最长 128；匹配 ^[A-Za-z0-9_-]+$       |
+| attemptId         | 是   | string        | 最短 1；最长 128；匹配 ^[A-Za-z0-9_-]+$       |
+| evidenceIds       | 是   | string[]      | 最少项 0；最多项 100                          |
+| observedAccountId | 是   | string        | 最短 1；最长 128；匹配 ^[A-Za-z0-9_-]{1,128}$ |
+| observedBody      | 是   | string        | 最短 0；最长 20000                            |
+| manualConfirmed   | 是   | boolean       | 见业务前置条件                                |
 
 成功：HTTP 202，`{ data: Reflection, meta: { requestId, replayed } }`。data 字段：
 
@@ -2078,29 +2818,37 @@ JSON 请求体（未列字段拒绝）：
 
 成功：HTTP 201，`{ data: Memory, meta: { requestId, replayed } }`。data 字段：
 
-| 字段               | 类型                                                                      | 含义                                                |
-| ------------------ | ------------------------------------------------------------------------- | --------------------------------------------------- |
-| id                 | string                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| teamId             | string                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| accountId          | string                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| type               | "account_preference" / "task_fact" / "candidate" / "confirmed_experience" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| body               | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| version            | number                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| status             | "active" / "disabled" / "deleted"                                         | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| scope              | string                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| sourceTaskId       | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| sourceVersionId    | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| sourceReflectionId | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| sourceCandidateId  | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| evidenceRefs       | SourceRef[]                                                               | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| uncertainties      | string[]                                                                  | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| confirmedBy        | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| confirmedAt        | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| confirmationReason | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| syncStatus         | "succeeded" / "failed" / "running" / "pending"                            | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| deletedAt          | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| createdAt          | string                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| updatedAt          | string                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| 字段                | 类型                                                                      | 含义                                                |
+| ------------------- | ------------------------------------------------------------------------- | --------------------------------------------------- |
+| sourceTaskTitle     | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| confirmedByName     | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| confirmedExperience | null / object                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| lastSyncError       | null / object                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| cleanupStatus       | "failed" / "pending" / "not_required" / "history_retained"                | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| provenance          | MemoryProvenance                                                          | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| id                  | string                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| teamId              | string                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| accountId           | string                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| type                | "account_preference" / "task_fact" / "candidate" / "confirmed_experience" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| body                | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| version             | number                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| status              | "active" / "disabled" / "deleted"                                         | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| scope               | string                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| applicability       | Applicability                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| sourceTaskId        | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| sourceVersionId     | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| sourceReflectionId  | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| sourceCandidateId   | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| evidenceRefs        | SourceRef[]                                                               | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| uncertainties       | string[]                                                                  | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| confirmedBy         | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| confirmedAt         | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| confirmationReason  | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| confirmedVersion    | null / number                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| syncStatus          | "succeeded" / "failed" / "running" / "pending" / "not_required"           | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| deletedAt           | null / string                                                             | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| createdAt           | string                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| updatedAt           | string                                                                    | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 
 重复与并发：须 Idempotency-Key；同键同请求重放原结果，同键不同请求 409；不同键仍校验资源唯一性。
 
@@ -2241,7 +2989,7 @@ JSON 请求体（未列字段拒绝）：
 | ----------------- | --------------------------------------------- | --------------------------------------------------- |
 | id                | string                                        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 | title             | string                                        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| status            | "completed" / "failed" / "queued" / "running" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| status            | "completed" / "failed" / "running" / "queued" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 | configVersion     | number                                        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 | datasetVersion    | string                                        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 | offline           | true                                          | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
@@ -2265,7 +3013,7 @@ JSON 请求体（未列字段拒绝）：
 
 权限：admin / operator。
 
-前置条件与业务校验：同团队；外链权限由 Langfuse 独立管理；盲评前不暴露分组信息。
+前置条件与业务校验：同团队。Langfuse 独立管理外链访问权限。
 
 路径字段：`experimentId` 均必填，为 1—128 位不透明 ID，仅字母、数字、下划线、连字符；逐级校验对象同属团队/任务。
 
@@ -2275,7 +3023,7 @@ JSON 请求体（未列字段拒绝）：
 | ----------------- | --------------------------------------------- | --------------------------------------------------- |
 | id                | string                                        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 | title             | string                                        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| status            | "completed" / "failed" / "queued" / "running" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
+| status            | "completed" / "failed" / "running" / "queued" | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 | configVersion     | number                                        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 | datasetVersion    | string                                        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
 | offline           | true                                          | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
@@ -2292,62 +3040,3 @@ JSON 请求体（未列字段拒绝）：
 超时与失败：遵循 [统一故障协议](api-contract.md#故障与冲突协议)；发布相关写入不自动重发。错误体始终为 ApiError；所有未满足前置条件的操作保持业务原状态。
 
 转换：无业务状态转换。审计：访问日志。验收：AC-10、AC-11、AC-13（关联设计，不表示已验收）。
-
-## nextBlindItem
-
-`GET /api/v1/experiments/:experimentId/blind-items/next` — 读取当前成员未评分的匿名样本。
-
-权限：admin / operator。
-
-前置条件与业务校验：实验有可评样本；按成员固定随机顺序计算下一未评分项，GET 不写分配状态；分组/模型/策略/轨迹隐藏；同一未提交样本重复读取相同。
-
-路径字段：`experimentId` 均必填，为 1—128 位不透明 ID，仅字母、数字、下划线、连字符；逐级校验对象同属团队/任务。
-
-成功：HTTP 200，`{ data: BlindItem, meta: { requestId, replayed } }`。data 字段：
-
-| 字段      | 类型          | 含义                                                |
-| --------- | ------------- | --------------------------------------------------- |
-| item      | null / object | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| remaining | number        | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-
-重复与并发：只读，可重试；分页使用不透明游标。
-
-超时与失败：遵循 [统一故障协议](api-contract.md#故障与冲突协议)；发布相关写入不自动重发。错误体始终为 ApiError；所有未满足前置条件的操作保持业务原状态。
-
-转换：无业务状态转换。审计：evaluation.item_viewed。验收：AC-13（关联设计，不表示已验收）。
-
-## submitBlindScore
-
-`POST /api/v1/experiments/:experimentId/blind-scores` — 提交人工盲评。
-
-权限：admin / operator。
-
-前置条件与业务校验：样本归属本成员会话，choice 属于 item；唯一(memberId,itemId)，不能用新请求覆盖旧分；版本冲突 409。
-
-路径字段：`experimentId` 均必填，为 1—128 位不透明 ID，仅字母、数字、下划线、连字符；逐级校验对象同属团队/任务。
-
-请求头：Idempotency-Key 必填，16—128 字符；X-CSRF-Token 必填（已过期退出会话例外）。
-
-JSON 请求体（未列字段拒绝）：
-
-| 字段            | 必填 | 类型    | 校验                                    |
-| --------------- | ---- | ------- | --------------------------------------- |
-| itemId          | 是   | string  | 最短 1；最长 128；匹配 ^[A-Za-z0-9_-]+$ |
-| expectedVersion | 是   | integer | 最小 1；最大 9007199254740991           |
-| choiceId        | 是   | string  | 最短 1；最长 128；匹配 ^[A-Za-z0-9_-]+$ |
-| score           | 是   | integer | 最小 1；最大 5                          |
-| reason          | 是   | string  | 最短 1；最长 2000                       |
-
-成功：HTTP 201，`{ data: BlindScore, meta: { requestId, replayed } }`。data 字段：
-
-| 字段        | 类型   | 含义                                                |
-| ----------- | ------ | --------------------------------------------------- |
-| id          | string | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| itemId      | string | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-| submittedAt | string | 同名共享对象字段，见核心对象设计与 OpenAPI 完整结构 |
-
-重复与并发：须 Idempotency-Key；同键同请求重放原结果，同键不同请求 409；不同键仍校验资源唯一性。
-
-超时与失败：遵循 [统一故障协议](api-contract.md#故障与冲突协议)；发布相关写入不自动重发。错误体始终为 ApiError；所有未满足前置条件的操作保持业务原状态。
-
-转换：无业务状态转换。审计：evaluation.scored。验收：AC-13（关联设计，不表示已验收）。

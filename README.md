@@ -1,14 +1,32 @@
 # Multi-Agent Ops
 
-内部团队的多 Agent 智能运营项目。第一阶段面向微博单账号纯文案场景。
+2026-11-13：已接入[本机发布浏览器会话](docs/architecture/publisher-browser.md#后端与页面接入)：管理设置中可打开/关闭专用窗口、查询状态及检查账号。管理员登记账号，运营可操作既有会话；仅检查登录状态，不提取或比较实际账号 ID；缺少可靠页面证据时保持待确认。接口权限、动作幂等、审计及页面已接通，真实抖音账号页面适配仍待用户提供账号后联调，图片上传和自动提交尚未实现。
+
+2026-11-13：新增[本机 Playwright 调用基础](docs/architecture/publisher-browser.md)：`npm run publisher:browser -- open` 打开专用抖音浏览器窗口，`npm run publisher:verify` 使用临时资料目录和本地页面验证浏览器调用及存储持久化。支持生命周期管理、目录互斥和信号关闭；账号核验、业务页面入口和自动发布仍待接入。
+
+2026-11-13：已取消任务及 Agent 会话的累计 Token 和花费硬限制，保留用量与费用记录。旧预算数值不再阻止执行或重新授权；调用次数、超时、轮数和输出长度配置仍生效。
+
+内部团队的多 Agent 智能运营项目。当前第一阶段目标为 GitHub 热榜项目解读：系统获取并展示热榜，用户选定一个后，由 Research 搜索资料、读取文本或通过指定 Skill 解析视频并分析项目，再由 Content 生成抖音图文策划；人工制图并上传系统，批准后确认预览、单独点击发布，由浏览器自动化完成发布。浏览器方案不可行时再评估 API，讲解视频制作后续扩展。需求见 [PRD V1.1](docs/product/PRD-V1.1.md)。现有部分源码和页面仍采用旧微博场景，尚未完成新业务迁移。
 
 本仓库使用 **npm workspaces**，由根目录 `package.json` 统一管理 `frontend/`、`backend/`、`agent/`、`shared/`；依赖版本锁定在 `package-lock.json`。
 
-当前交付包括 **D1 工程骨架、接口契约与页面设计，以及 D2 技术验证入口**：保留可导航的 React 页面、53 个接口契约与共享类型；整合模型结构化输出、只读搜索及内嵌 Mem0 存储检索的独立验证命令。D3 已补充服务端 Session 登录、当前身份及退出接口，并接通前端登录、刷新恢复身份和退出；业务接口已统一校验会话、当前角色以及写入 Origin/CSRF。D4 已实现[任务创建与详情闭环](docs/infra/tasks.md)：前端真实提交、幂等重试、创建后跳转详情及刷新/重新打开恢复数据库状态，支持同团队成员查看和未绑定账号，创建不自动执行。任务列表已接通数据库、同团队历史、状态筛选、搜索和游标分页；其他业务页面仍为预览；已接通模拟执行的启动、停止、重试、步骤和尝试历史；澄清答复和同尝试继续执行也已接通；真实 Agent、输入语义检查、成员管理、业务记忆治理及对外发布尚未完成，Agent 的 `canExecuteTasks` 继续为 `false`。
+2026-11-09：新增[后端 → 独立 Agent 服务 → Supervisor 执行链路](docs/architecture/agent-service.md)，支持持久化热榜、真实澄清、答复后重新判断和等待选题；后端负责租约与记账，Agent 服务运行 SDK。使用 `TASK_EXECUTOR_MODE=agent` 并配置服务凭据及版本化计价后启用；默认模拟模式保持不变。Research 业务执行留待下一阶段。
+
+D9 已增加独立的 [fetch_video 工具与 SDK 注册接入口](docs/architecture/fetch-video.md)：通过已授权的 `sourceId` 下载 B 站/小红书视频，最高 720p，不限制视频时长或大小，总超时默认 10 分钟；成功文件暂不自动删除。Research、视频 Skill、数据库及页面的业务接入仍待完成，普通启动不会读取 Chrome 或下载视频。
+
+已增加 [extract_audio 工具与 SDK 注册接入口](docs/architecture/extract-audio.md)：通过 `videoAssetId` 提取整段默认音轨，输出 16 kHz 单声道 PCM16 WAV；检查时间定位、完整解码与当前授权，并发请求等待复用。
+
+已增加 [transcribe_audio 工具与 SDK 注册接入口](docs/architecture/transcribe-audio.md)：通过 `audioAssetId` 和可选语言，整段调用本机 whisper.cpp，返回原语言分段文字、音频/原视频时间定位和质量警告。
+
+已增加 [extract_frames 工具与 SDK 注册接入口](docs/architecture/extract-frames.md)：默认均匀请求 12 帧，支持指定数量或时间点；每次默认上限 30 帧，输出 PNG，长边最高 1920 且不放大。保留实际帧时间、去重对应关系及部分失败项。四个媒体工具可共用 `research_media`；完整 Research、视频 Skill 与图片读取/视觉分析能力仍待接入。
+
+已增加 [Research 受限搜索/读取与来源登记](docs/architecture/research-web.md)：通过原生 SDK hooks 限制项目及站点范围，默认每轮 12 次搜索、10 次读取，每次 60 秒；失败后由 Agent 决定是否再次调用。独立读取正文并保存材料版本、哈希和来源链，SDK 处理结果仅作线索。通过 `webTools` 显式接入，数据库执行器、页面及 Skill 加载仍待完成。
+
+当前交付包括 **D1 工程骨架、接口契约与页面设计，以及 D2 技术验证入口**：保留可导航的 React 页面、53 个接口契约与共享类型；整合模型结构化输出、只读搜索及内嵌 Mem0 存储检索的独立验证命令。D3 已补充服务端 Session 登录、当前身份及退出接口，并接通前端登录、刷新恢复身份和退出；业务接口已统一校验会话、当前角色以及写入 Origin/CSRF。D4 已实现[任务创建与详情闭环](docs/infra/tasks.md)：前端真实提交、幂等重试、创建后跳转详情及刷新/重新打开恢复数据库状态，支持同团队成员查看和未绑定账号，创建不自动执行。任务列表已接通数据库、同团队历史、状态筛选、搜索和游标分页；其他业务页面仍为预览；已接通模拟执行的启动、停止、重试、步骤和尝试历史；澄清答复和同尝试继续执行也已接通。Supervisor 的独立服务接线见上文；成员管理、完整 Research、业务记忆治理及真实发布仍未完成。Agent 健康接口按本进程服务凭据和模型配置报告执行能力。
 
 D9 第一批已补齐[后台执行权、租约与中断识别](docs/acceptance/background-execution-ownership.md)：随后端启动、默认单并发（可配置）、数据库互斥领取、独立心跳、迟到结果隔离；中断生成标失败供人工重试，可能已发送的发布保留待核实。升级前需停止旧版执行器并应用新增迁移。
 
-D9 第二批已补齐[三层超时、有限技术重试与任务预算](docs/acceptance/execution-limits.md)：调用默认 120 秒、步骤 5 分钟、每次执行累计 20 分钟；任务资源预算跨人工重试保留，调用前预占、已知用量结算、未知用量不清零。真实 Agent 接入仍待后续完成。
+D9 第二批已补齐[三层超时、有限技术重试与任务预算](docs/acceptance/execution-limits.md)：mock 调用默认 120 秒、步骤 5 分钟、每次执行累计 20 分钟；任务资源预算跨人工重试保留，调用前预占、已知用量结算、未知用量不清零。真实 Supervisor 使用独立服务文档所述的 15/15/20 分钟参数及无自动重试策略。
 
 D9 第三批补齐[详情展示与完整场景验收](docs/acceptance/execution-display-scenarios.md)：现有详情页展示排队、耗时、预算超限、人工处理原因及失败/尝试历史，保留两种取消操作；补充排队、研究、生成取消矩阵及桌面/手机验收，不增加参数页面或完整用量面板。
 
@@ -18,7 +36,9 @@ D6 本批新增[目标账号登记与人工发布核对入口](docs/acceptance/a
 
 D7 已补充[发布防重与模拟验收](docs/acceptance/publication-deduplication.md)：复用稳定操作编号，增加数据库发送占用和同操作未决发送唯一约束，模拟验证跨连接 10 次并发仅调用一次适配器、超时与进程退出后待核实不重发。模拟能力仅供自动化测试注入，不开放页面或 HTTP 入口，不代表微博官方发布已接通。另已实现[发送前校验与任务终止](docs/acceptance/publication-preflight-termination.md)：校验版本、批准及取消状态；确认未取得发送占用时，校验失败保存未发送原因并解锁；真实详情页可填写原因并终止任务，记录终止人/时间、失效批准和停止当前模拟执行。
 
-最终七项技术基线见[技术选型](docs/architecture/stack-decisions.md)：Session / ops_session / 8 小时、DeepSeek + Claude Agent SDK、WebSearch/WebFetch、Drizzle + pg + SQL 迁移、进程内 Mem0 OSS、OpenAI 1536 维嵌入、同实例独立记忆库。业务 Memory Manager 尚未实现。
+最终七项技术基线见[技术选型](docs/architecture/stack-decisions.md)：Session / ops_session / 8 小时、DeepSeek + Claude Agent SDK、WebSearch/WebFetch、Drizzle + pg + SQL 迁移、进程内 Mem0 OSS、OpenAI 1536 维嵌入、同实例独立记忆库。业务 Memory Manager 已实现写入与状态治理、同步恢复及[受控检索私有调用链](docs/acceptance/d12-memory-query-2026-11-11.md)；Content/Review 已接入按需经验查询与当前任务上下文，见[运行链离线验收](docs/acceptance/content-review-execution-2026-11-12.md)。
+
+Content 已提供[独立模块及五个写作 Skill 的按需加载](docs/architecture/content-skills.md)：包含 Prompt、SDK 定义、受控 Skill/参考读取、可选已确认经验查询、策划包校验及只修改审核问题的结果接收工厂。已接入 Content/Review 共用的 douyin-policy 平台规范；Supervisor 原生分派、后端结果提交、逐版审核、最多三次阻断修订及前端展示已接线并通过离线验收；本机业务库已应用 0025 迁移（26 项已应用、0 项待应用），首次真实整链试跑在 Supervisor SDK 阶段失败，Content/Review 尚未触达，见[真实试跑记录](docs/acceptance/content-review-live-2026-11-12.md)。
 
 D3 已补充业务表结构与初始 SQL 迁移，支持空库初始化、已有同构表核对接管和增量升级。使用步骤见[数据库迁移说明](backend/drizzle/README.md)；首个成员使用[管理员初始化脚本](docs/infra/admin-bootstrap.md)，认证接口配置及限制见[Session 认证说明](docs/infra/auth.md)。
 
@@ -67,6 +87,8 @@ cd multi-agent-ops
 
 ## 目录与职责
 
+Research 和 Content 均以 `agent.md`、`prompt.ts`、`workflow.ts` 作为角色说明、提示词加载和执行入口；共享 SDK 引擎与后端事务的边界见 [Agent 执行入口](docs/architecture/agent-workflows.md)。
+
 ```text
 frontend/       React + Vite；业务页面预览与服务状态展示
 backend/        Fastify；OpenAPI 契约、业务占位与数据库就绪检查
@@ -105,11 +127,11 @@ tests/e2e/      真实前后端联调的浏览器冒烟测试
 
 后端入口：`GET /api/health`（存活）、`GET /api/ready`（数据库就绪，失败为 503）、`GET /api/agent-health`（Agent 探测）。Agent 入口：`GET /health`。开发服务默认仅监听本机，不是生产部署方案。
 
-## DeepSeek 官方模型接入与验证
+## OpenCode Go 模型接入与验证
 
-项目统一使用 **Claude Agent SDK（TypeScript）→ DeepSeek 官方 Anthropic 兼容接口**，固定地址为 `https://api.deepseek.com/anthropic`，主模型和审核模型默认均为 `deepseek-flash`。只读取 `DEEPSEEK_API_KEY`，不复用中转站、OpenAI 或 Anthropic 账号凭证。
+项目统一使用 **Claude Agent SDK（TypeScript）→ OpenCode Go Anthropic 兼容接口**，固定地址为 `https://opencode.ai/inference/go/anthropic`。主模型默认 `deepseek-v4.1-flash`，可用 `OPENCODE_GO_MODEL` 选择 `deepseek-v4.1-flash` 或 `deepseek-v4-pro`；审核模型通过 `OPENCODE_GO_REVIEW_MODEL` 单独指定。只读取 `OPENCODE_API_KEY`，不读取或回退到 DeepSeek 官方 Key、中转站、OpenAI 或 Anthropic 账号凭证。
 
-在进程环境或根目录的本地 `.env` 中配置 `.env.example` 所列的 `DEEPSEEK_*` 变量后，运行：
+在进程环境或根目录的本地 `.env` 中配置 `.env.example` 所列的 `OPENCODE_*` 变量后，运行：
 
 ```sh
 npm run model:verify
@@ -117,25 +139,7 @@ npm run model:verify
 
 该命令会真实调用模型并计费，通过 SDK `outputFormat` 请求结构化结果，检查 SDK 终态和 `structured_output`，再执行 Zod 类型及随机值校验。失败返回非零退出码，不用普通 JSON 文本代替成功。默认在被 Git 忽略的 `artifacts/model/` 中保存脱敏报告。
 
-`npm run dev`、`npm run check` 和 CI 不会自动调用模型，未配置密钥时仍可启动 D1 骨架。详细配置、版本和兼容限制见 [D2 模型接入记录](docs/architecture/deepseek-model.md)。
-
-## D2 只读搜索验证
-
-```sh
-npm run search:verify
-```
-
-该命令真实调用 DeepSeek 官方接入下的 SDK `WebSearch` / `WebFetch`，返回结构化答案，并独立访问来源核对支持文本、接口地址和模型名。搜索工具必须实际成功返回来源，模型自行生成链接不能通过验收。
-只开放这两个读取工具与 SDK 的 `StructuredOutput`；网页读取进一步限制为本次搜索返回的 DeepSeek 官方文档域名。此入口不执行命令、读取本地业务文件或写入业务内容。
-默认脱敏报告同样位于 `artifacts/model/`。可通过 `--report` 指定绝对路径。
-
-负向测试命令：
-
-```sh
-npm run search:verify -- --deny-search
-```
-
-负向测试预期退出码为 1、`passed=false`、`expectedFailureObserved=true`，证明搜索被禁止后没有以模型记忆或伪造来源冒充成功。详情见 [搜索验证说明](docs/architecture/search-verification.md)。两种命令都会进行真实模型请求，搜索调用另按服务商规则计费；普通 CI 不运行。
+`npm run dev`、`npm run check` 和 CI 不会自动调用模型，未配置密钥时仍可启动。详细配置、版本和兼容限制见 [模型接入记录](docs/architecture/model-access.md)。
 
 ## D2 内嵌 Mem0 验证
 
@@ -146,7 +150,7 @@ npm run search:verify -- --deny-search
 ```sh
 npm run memory:setup
 npm run memory:check
-# 在 .env 或进程环境配置 OPENAI_API_KEY、DEEPSEEK_API_KEY 后：
+# 在 .env 或进程环境配置 OPENAI_API_KEY、OPENCODE_API_KEY 后：
 npm run memory:verify
 ```
 
@@ -170,4 +174,4 @@ npm run memory:verify
 
 CI 的两个必需检查名为 **`checks`** 和 **`smoke`**：前者完成格式、Lint、类型、测试与构建；后者按三步流程启动真实 PostgreSQL，验证容器重建后的持久卷、运行浏览器联调测试。详情见 [分支保护说明](docs/github-collaboration.md)。
 
-需求基线见 [PRD V1.0](docs/product/PRD-V1.0.md)，环境说明见 [开发环境](docs/infra/README.md)。
+当前需求基线见 [PRD V1.1](docs/product/PRD-V1.1.md)，原 [PRD V1.0](docs/product/PRD-V1.0.md) 保留为历史；环境说明见 [开发环境](docs/infra/README.md)。

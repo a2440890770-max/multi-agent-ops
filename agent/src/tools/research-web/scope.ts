@@ -70,8 +70,38 @@ export function createWebScope(context: ResearchContext, grants: OfficialSiteGra
         return site as keyof typeof platforms;
     return null;
   }
+  /** null for non-GitHub sites; false cannot be overridden by an official-site grant. */
+  function githubReadme(url: string): boolean | null {
+    const u = new URL(canonicalWebUrl(url));
+    const github = u.hostname === 'github.com' || u.hostname.endsWith('.github.com');
+    const raw = u.hostname === 'raw.githubusercontent.com';
+    if (!github && !raw && !u.hostname.endsWith('.githubusercontent.com')) return null;
+    if (!['github.com', 'raw.githubusercontent.com'].includes(u.hostname)) return false;
+    if (!inPath(u.pathname, repoPath)) return false;
+    const remainder = u.pathname.slice(repoPath.length).replace(/^\/+|\/+$/g, '');
+    if (!remainder) return github;
+    let parts: string[];
+    try {
+      parts = remainder.split('/').map(decodeURIComponent);
+    } catch {
+      return false;
+    }
+    if (github) {
+      if (!['blob', 'raw'].includes(parts[0]!)) return false;
+      parts = parts.slice(1);
+    }
+    if (parts[0] === 'refs' && ['heads', 'tags'].includes(parts[1]!)) parts = parts.slice(2);
+    if (parts.length !== 2 || !parts[0] || ['.', '..'].includes(parts[0])) return false;
+    return (
+      /^readme(?:[._-][a-z]{2,3}(?:[-_][a-z0-9]{2,8})*)?\.(?:md|markdown|rst|txt)$/i.test(
+        parts[1]!,
+      ) || /^readme$/i.test(parts[1]!)
+    );
+  }
   function readable(url: string) {
-    // A submitted URL is a clue, never an implicit grant for another website.
+    // Repository pages are entry points for README extraction only; no source/docs traversal.
+    const readme = githubReadme(url);
+    if (readme !== null) return readme && official(url);
     return official(url) || platform(url) !== null;
   }
   function search(input: unknown) {
@@ -123,5 +153,5 @@ export function createWebScope(context: ResearchContext, grants: OfficialSiteGra
       domains,
     };
   }
-  return { official, platform, readable, search, canonical: canonicalWebUrl };
+  return { official, platform, readable, githubReadme, search, canonical: canonicalWebUrl };
 }

@@ -8,3 +8,6 @@ artifacts/memory/
 .env
 .env.*
 !.env.example
+# Preserve the bundled and user-provided Skill text.
+agent/skills/
+agent/share-skills/douyin-policy/

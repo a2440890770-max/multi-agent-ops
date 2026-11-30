@@ -1,3 +1,9 @@
+import {
+  REPOSITORY_TOOLS,
+  RepositorySnapshotSchema,
+  RepositoryLocationSchema,
+  type RepositoryAnalysis,
+} from '@multi-agent-ops/shared';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -13,12 +19,19 @@ import {
   type ResearchWebCall,
   type OfficialSiteGrant,
   type ResearchAcceptedResult,
+  RESEARCH_PRODUCTION_MEDIA_TOOLS,
+  type TranscribeAudioSucceeded,
+  validateResearchMediaRegistry,
+  validateResearchMediaWarnings,
 } from '@multi-agent-ops/shared';
 import { readResearchWebConfig, ResearchWebError } from './config.js';
 import { createWebScope, canonicalWebUrl } from './scope.js';
-import { readOriginalPage, assertPublicWebHost, type OriginalReader } from './reader.js';
+import { createOriginalReader, assertPublicWebHost, type OriginalReader } from './reader.js';
+import { planResearchFollowUp } from './follow-up.js';
 
 export interface ResearchWebOptions {
+  env?: NodeJS.ProcessEnv;
+  mediaEnabled?: boolean;
   onSnapshot?: (snapshot: ResearchWebSnapshot) => Promise<void>;
   config?: ResearchWebConfig;
   officialSites?: OfficialSiteGrant[];
@@ -50,7 +63,11 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 const now = () => new Date().toISOString();
 
 export function createResearchWebController(options: ResearchWebOptions = {}) {
-  const config = ResearchWebConfigSchema.parse(options.config ?? readResearchWebConfig());
+  const env = options.env ?? process.env;
+  const config = ResearchWebConfigSchema.parse(options.config ?? readResearchWebConfig(env));
+  const checkPublicAddress =
+    options.checkPublicAddress ?? ((url: string) => assertPublicWebHost(url, env));
+  const readOriginal = options.readOriginal ?? createOriginalReader({}, env);
   let context: ResearchContext | undefined;
   let scope: ReturnType<typeof createWebScope> | undefined;
   let snapshot: ResearchWebSnapshot | undefined;
@@ -67,7 +84,7 @@ export function createResearchWebController(options: ResearchWebOptions = {}) {
     if (!snapshot || !directory) throw new ResearchWebError('REGISTRY_NOT_BOUND');
     const data = JSON.stringify(ResearchWebSnapshotSchema.parse(snapshot));
     const dest = directory;
-    writes = writes.then(async () => {
+    const next = writes.then(async () => {
       const tmp = join(dest, `pending-${randomUUID()}.json`);
       try {
         await writeFile(tmp, data, { flag: 'wx', mode: 0o600 });
@@ -77,7 +94,10 @@ export function createResearchWebController(options: ResearchWebOptions = {}) {
         await rm(tmp, { force: true });
       }
     });
-    return writes;
+    // Keep the internal chain settled: a rejected link must not turn every later save into
+    // a silent no-op. The caller still receives the rejection through the returned promise.
+    writes = next.catch(() => {});
+    return next;
   };
   function addSource(
     url: string,
@@ -125,7 +145,11 @@ export function createResearchWebController(options: ResearchWebOptions = {}) {
       authorizationId: parsed.authorization.id,
       selectedProject: parsed.selectedProject,
       policy: {
-        version: 'research-web-d9-v1',
+        version: parsed.runtimeContext.repositoryAnalysis
+          ? 'research-repository-v5'
+          : options.mediaEnabled
+            ? 'research-media-v4'
+            : 'research-web-followup-v3',
         config: { ...config },
         officialSites: structuredClone(options.officialSites ?? []),
       },
@@ -179,7 +203,7 @@ export function createResearchWebController(options: ResearchWebOptions = {}) {
             });
         }
       };
-      if (parsed.previousReport) seed(parsed.previousReport, 'history');
+      if (parsed.previousResult) seed(parsed.previousResult, 'history');
       seed(parsed.referenceMaterials, 'input');
       // A new explicit site grant can classify a formerly unknown clue. Allocate a
       // new source ID so the previous report's source metadata stays immutable.
@@ -247,10 +271,20 @@ export function createResearchWebController(options: ResearchWebOptions = {}) {
           .parse(input);
         const url = canonicalWebUrl(parsed.url);
         sourceId = urlIds.get(url) ?? null;
+        if (scope!.githubReadme(url) === false) throw new ResearchWebError('GITHUB_README_ONLY');
         if (!sourceId || !scope!.readable(url)) throw new ResearchWebError('SOURCE_NOT_AUTHORIZED');
         if (fetches >= Math.min(config.maxFetchCalls, context!.runtimeContext.limits.maxFetchCalls))
           throw new ResearchWebError('FETCH_LIMIT_REACHED');
-        updated = { ...parsed, url };
+        updated = {
+          ...parsed,
+          url,
+          ...(scope!.githubReadme(url) === true
+            ? {
+                prompt:
+                  '只返回当前仓库根目录 README 的完整正文，保留原文及 README 内的代码示例；不返回导航、文件目录、项目统计，不跟随或读取其他文档、配置、SDK 子目录或实现源码。',
+              }
+            : {}),
+        };
       }
     } catch (error) {
       rejection = error instanceof ResearchWebError ? error.code : 'TOOL_INPUT_INVALID';
@@ -314,10 +348,7 @@ export function createResearchWebController(options: ResearchWebOptions = {}) {
     p.signal.throwIfAborted();
     if (request.toolName === 'WebFetch') {
       try {
-        await abortable(
-          (options.checkPublicAddress ?? assertPublicWebHost)(String(updated.url)),
-          p.signal,
-        );
+        await abortable(checkPublicAddress(String(updated.url)), p.signal);
       } catch (error) {
         if (p.signal.aborted) throw error;
         finish(p, 'denied', error instanceof ResearchWebError ? error.code : 'DNS_LOOKUP_FAILED');
@@ -340,6 +371,7 @@ export function createResearchWebController(options: ResearchWebOptions = {}) {
       finalUrl?: string;
       redirects?: string[];
       textOffset?: number;
+      contentKind?: 'text' | 'mixed' | 'video';
     } = {},
   ) {
     p.signal.throwIfAborted();
@@ -372,12 +404,13 @@ export function createResearchWebController(options: ResearchWebOptions = {}) {
       toolUseId: p.call.toolUseId,
       extractionVersion: 'parse5-text-v1',
       textOffset: extra.textOffset ?? null,
+      ...(extra.contentKind ? { contentKind: extra.contentKind } : {}),
     };
     snapshot!.materials.push(entry);
     p.call.materialIds.push(id);
     return entry.material;
   }
-  async function complete(toolUseId: string, raw: unknown) {
+  async function complete(toolUseId: string, raw: unknown, hostOnly = false) {
     const p = pending.get(toolUseId);
     if (!p) throw new ResearchWebError('TOOL_CALL_NOT_ACTIVE');
     p.signal.throwIfAborted();
@@ -442,7 +475,9 @@ export function createResearchWebController(options: ResearchWebOptions = {}) {
         materials: snapshot!.materials
           .filter((m) => p.call.materialIds.includes(m.material.id))
           .map((m) => m.material),
-        notice: '搜索结果和摘要仅为线索，不代表读过网页正文。',
+        followUp: await getFollowUp(),
+        notice:
+          '搜索结果和摘要仅为线索。文字线索必须继续 WebFetch 获取完整正文；视频等待独立视频 Skill，缺失时标记待解读。不得在仍有可读文字线索和读取额度时直接结束。',
       };
     }
     if (result.code !== 200 || typeof result.result !== 'string' || typeof result.url !== 'string')
@@ -457,46 +492,57 @@ export function createResearchWebController(options: ResearchWebOptions = {}) {
     } catch {
       return failure(toolUseId, 'SDK_FINAL_URL_DENIED');
     }
-    const sourceId = p.call.sourceId!;
-    p.call.sourceIds.push(sourceId);
-    const processed = material(
-      p,
-      sourceId,
-      'sdk_processed',
-      result.result.slice(0, config.maxTextCharacters),
-      result.result.length > config.maxTextCharacters,
-      { finalUrl: returnedUrl },
-    );
-    let original: ReturnType<typeof material> | null = null;
-    let nextOffset: number | null = null;
-    let contentKind = 'unknown';
+    // Keep in-flight results local. Another tool may save the shared package while
+    // this independent read is awaiting I/O; only terminal calls may publish materials.
+    let page: Awaited<ReturnType<OriginalReader>> | undefined;
+    let readFailure: string | undefined;
     try {
-      const reading = (options.readOriginal ?? readOriginalPage)(String(p.input.url), {
+      const reading = readOriginal(String(p.input.url), {
         config,
         signal: p.signal,
         allowed: scope!.readable,
         ...(typeof p.input.offset === 'number' ? { offset: p.input.offset } : {}),
       });
       // An injected/broken reader cannot keep the hook alive after a session/tool deadline.
-      const page = await abortable(reading, p.signal);
+      const candidate = await abortable(reading, p.signal);
       p.signal.throwIfAborted();
-      nextOffset = page.nextOffset ?? null;
-      contentKind = page.mediaKind;
-      if (!scope!.readable(page.finalUrl) || page.redirects.some((url) => !scope!.readable(url)))
+      if (
+        !scope!.readable(candidate.finalUrl) ||
+        candidate.redirects.some((url) => !scope!.readable(url))
+      )
         throw new ResearchWebError('REDIRECT_SCOPE_DENIED');
-      original = material(
-        p,
-        sourceId,
-        'webpage_text',
-        page.text.slice(0, config.maxTextCharacters),
-        page.truncated || page.text.length > config.maxTextCharacters,
-        {
-          responseSha256: page.responseSha256,
-          finalUrl: page.finalUrl,
-          redirects: page.redirects,
-          textOffset: page.textOffset ?? 0,
-        },
-      );
+      page = candidate;
+    } catch (error) {
+      if (p.signal.aborted) throw new ResearchWebError('CANCELLED');
+      readFailure = error instanceof ResearchWebError ? error.code : 'ORIGINAL_READ_FAILED';
+    }
+    p.signal.throwIfAborted();
+    if (pending.get(toolUseId) !== p) throw new ResearchWebError('TOOL_CALL_NOT_ACTIVE');
+    // Publish materials and the final call state synchronously, without an await
+    // between them, so every subsequent package save observes a consistent result.
+    const sourceId = p.call.sourceId!;
+    p.call.sourceIds.push(sourceId);
+    const processed = hostOnly
+      ? null
+      : material(
+          p,
+          sourceId,
+          'sdk_processed',
+          result.result.slice(0, config.maxTextCharacters),
+          result.result.length > config.maxTextCharacters,
+          { finalUrl: returnedUrl },
+        );
+    let original: ReturnType<typeof material> | null = null;
+    const nextOffset = page?.nextOffset ?? null;
+    const contentKind = page?.mediaKind ?? 'unknown';
+    if (page) {
+      original = material(p, sourceId, 'webpage_text', page.text, page.truncated, {
+        responseSha256: page.responseSha256,
+        finalUrl: page.finalUrl,
+        redirects: page.redirects,
+        textOffset: page.textOffset ?? 0,
+        contentKind: page.mediaKind,
+      });
       for (const link of page.links)
         try {
           addSource(link, link, 'document_link', sourceId, toolUseId);
@@ -510,13 +556,12 @@ export function createResearchWebController(options: ResearchWebOptions = {}) {
           relatedRefs: [original.id],
         });
       finish(p, 'succeeded', null);
-    } catch (error) {
-      if (p.signal.aborted) throw new ResearchWebError('CANCELLED');
-      const code = error instanceof ResearchWebError ? error.code : 'ORIGINAL_READ_FAILED';
+    } else {
+      const code = readFailure!;
       warnings.push({
         code,
         message: '独立原文读取失败；SDK 处理结果仅作线索，不能作为原文证据。',
-        relatedRefs: [p.call.id, processed.id],
+        relatedRefs: [p.call.id, ...(processed ? [processed.id] : [])],
       });
       finish(p, 'failed', code);
     }
@@ -572,6 +617,264 @@ export function createResearchWebController(options: ResearchWebOptions = {}) {
       url: source.url,
     };
   }
+  async function getFollowUp() {
+    return planResearchFollowUp(
+      await getSnapshot(),
+      Math.min(config.maxFetchCalls, context!.runtimeContext.limits.maxFetchCalls),
+      scope!.readable,
+      {
+        enabled: options.mediaEnabled ?? false,
+        maxCalls: context!.runtimeContext.limits.maxVideoCalls,
+      },
+    );
+  }
+  async function beginMedia(input: {
+    toolUseId: string;
+    toolName: (typeof RESEARCH_PRODUCTION_MEDIA_TOOLS)[number];
+    sourceId: string;
+    timeoutMs: number;
+  }) {
+    const state = await getSnapshot();
+    if (closed || state.calls.some((c) => c.toolUseId === input.toolUseId))
+      throw new ResearchWebError('TOOL_CALL_DUPLICATE');
+    if (!options.mediaEnabled || !(await resolveSource(input.sourceId)))
+      throw new ResearchWebError('SOURCE_NOT_AUTHORIZED');
+    if (
+      state.calls.filter((c) => c.toolName === input.toolName && c.countsTowardLimit).length >=
+      context!.runtimeContext.limits.maxVideoCalls
+    )
+      throw new ResearchWebError('MEDIA_LIMIT_REACHED');
+    snapshot!.calls.push({
+      id: `mediacall_${randomUUID()}`,
+      toolUseId: input.toolUseId,
+      toolName: input.toolName,
+      query: null,
+      site: null,
+      sourceId: input.sourceId,
+      status: 'running',
+      errorCode: null,
+      startedAt: now(),
+      finishedAt: null,
+      deadlineAt: new Date(Date.now() + input.timeoutMs).toISOString(),
+      countsTowardLimit: true,
+      sdkNetworkAttempts: 'unobserved',
+      sourceIds: [input.sourceId],
+      materialIds: [],
+    });
+    await save();
+  }
+  /** Only the production media adapter calls this with a host-captured service result. */
+  async function completeMedia(
+    toolUseId: string,
+    result?: NonNullable<ResearchWebCall['mediaResult']>,
+  ) {
+    const call = snapshot?.calls.find((c) => c.toolUseId === toolUseId);
+    if (
+      !call ||
+      call.status !== 'running' ||
+      !RESEARCH_PRODUCTION_MEDIA_TOOLS.includes(
+        call.toolName as (typeof RESEARCH_PRODUCTION_MEDIA_TOOLS)[number],
+      )
+    )
+      throw new ResearchWebError('TOOL_CALL_NOT_ACTIVE');
+    if (result?.status === 'succeeded' && result.sourceId !== call.sourceId)
+      throw new ResearchWebError('MEDIA_SOURCE_MISMATCH');
+    call.status = result?.status === 'succeeded' ? 'succeeded' : 'failed';
+    call.errorCode =
+      result?.status === 'failed' ? result.code : result ? null : 'MEDIA_TOOL_FAILED';
+    call.finishedAt = now();
+    if (result) call.mediaResult = structuredClone(result);
+    let original: ResearchWebSnapshot['materials'][number]['material'] | null = null;
+    if (result?.status === 'succeeded' && 'transcriptAssetId' in result) {
+      const transcript: TranscribeAudioSucceeded = result;
+      original =
+        snapshot!.materials.find(
+          (m) =>
+            m.material.sourceId === call.sourceId &&
+            m.material.kind === 'transcript' &&
+            m.material.assetIds.includes(transcript.transcriptAssetId),
+        )?.material ?? null;
+      if (!original) {
+        original = {
+          id: `material_${randomUUID()}`,
+          sourceId: call.sourceId!,
+          version:
+            1 +
+            snapshot!.materials
+              .filter(
+                (m) => m.material.sourceId === call.sourceId && m.material.kind === 'transcript',
+              )
+              .reduce((max, m) => Math.max(max, m.material.version), 0),
+          kind: 'transcript',
+          content: transcript.text,
+          assetIds: [
+            transcript.videoAssetId,
+            transcript.audioAssetId,
+            transcript.transcriptAssetId,
+          ],
+          segments: transcript.segments.map((s) => ({
+            id: s.id,
+            text: s.text,
+            startSeconds: s.videoStartSeconds,
+            endSeconds: s.videoEndSeconds,
+          })),
+          framePositions: [],
+          capturedAt: transcript.transcribedAt,
+          truncated: false,
+          coverage: {
+            startSeconds: transcript.sourceTimeOffsetSeconds,
+            endSeconds: transcript.sourceTimeOffsetSeconds + transcript.durationSeconds,
+          },
+          firstHandConfirmation: null,
+        };
+        snapshot!.materials.push({
+          material: original,
+          method: 'local_transcription',
+          contentSha256: sha(transcript.text),
+          responseSha256: sha(JSON.stringify(transcript)),
+          finalUrl:
+            snapshot!.sources.find((s) => s.source.id === call.sourceId)?.source.url ?? null,
+          redirects: [],
+          toolUseId,
+          extractionVersion: `whisper.cpp:${transcript.engineVersion}`,
+          textOffset: null,
+          contentKind: 'video',
+        });
+      }
+      call.materialIds.push(original.id);
+    }
+    await save();
+    return {
+      ...(result ?? { status: 'failed', code: 'MEDIA_TOOL_FAILED' }),
+      callId: call.id,
+      original,
+      materialId: original?.id ?? null,
+      followUp: await getFollowUp(),
+    };
+  }
+  async function beginRepository(
+    toolName: (typeof REPOSITORY_TOOLS)[number],
+    query: string | null,
+  ) {
+    await getSnapshot();
+    if (closed || !context!.runtimeContext.repositoryAnalysis)
+      throw new ResearchWebError('REPOSITORY_NOT_AUTHORIZED');
+    const toolUseId = randomUUID();
+    let sourceId: string | null = null;
+    if (toolName === 'RepositoryRead') {
+      const captured = snapshot!.repositorySnapshot;
+      const range = /^(.+):(\d+)-(\d+)$/.exec(query ?? '');
+      const symbol = /^(.+)::[\p{L}\p{N}_$]+$/u.exec(query ?? '');
+      if (!captured || (!range && !symbol))
+        throw new ResearchWebError('REPOSITORY_SNAPSHOT_REQUIRED');
+      const location = RepositoryLocationSchema.parse({
+        repositoryUrl: captured.repositoryUrl,
+        commit: captured.commit,
+        path: range?.[1] ?? symbol?.[1],
+        lineStart: range ? Number(range[2]) : 1,
+        lineEnd: range ? Number(range[3]) : 1,
+      });
+      const url = `${captured.repositoryUrl}/blob/${captured.commit}/${location.path.split('/').map(encodeURIComponent).join('/')}`;
+      sourceId = addSource(url, location.path, 'document_link', null, toolUseId).source.id;
+    }
+    snapshot!.calls.push({
+      id: `repocall_${randomUUID()}`,
+      toolUseId,
+      toolName,
+      query,
+      site: null,
+      sourceId,
+      status: 'running',
+      errorCode: null,
+      startedAt: now(),
+      finishedAt: null,
+      deadlineAt: new Date(Date.now() + context!.runtimeContext.limits.timeoutMs).toISOString(),
+      countsTowardLimit: true,
+      sdkNetworkAttempts: 'unobserved',
+      sourceIds: sourceId ? [sourceId] : [],
+      materialIds: [],
+    });
+    await save();
+    return toolUseId;
+  }
+  async function completeRepository(
+    toolUseId: string,
+    value: {
+      snapshot?: RepositoryAnalysis['snapshot'];
+      read?: {
+        path: string;
+        lineStart: number;
+        lineEnd: number;
+        content: string;
+        resumed?: boolean;
+      };
+      errorCode?: string;
+    },
+  ) {
+    const call = snapshot?.calls.find((c) => c.toolUseId === toolUseId);
+    if (
+      !call ||
+      call.status !== 'running' ||
+      !(REPOSITORY_TOOLS as readonly string[]).includes(call.toolName)
+    )
+      throw new ResearchWebError('TOOL_CALL_NOT_ACTIVE');
+    if (value.snapshot) {
+      const captured = RepositorySnapshotSchema.parse(value.snapshot);
+      if (captured.repositoryUrl !== context!.selectedProject.repositoryUrl.replace(/\/$/, ''))
+        throw new ResearchWebError('REPOSITORY_SCOPE_MISMATCH');
+      snapshot!.repositorySnapshot = captured;
+    }
+    let material: ResearchAcceptedResult['materials'][number] | undefined;
+    if (value.read) {
+      const captured = snapshot!.repositorySnapshot;
+      if (!captured || call.toolName !== 'RepositoryRead')
+        throw new ResearchWebError('REPOSITORY_SNAPSHOT_REQUIRED');
+      const location = RepositoryLocationSchema.parse({
+        path: value.read.path,
+        lineStart: value.read.lineStart,
+        lineEnd: value.read.lineEnd,
+        repositoryUrl: captured.repositoryUrl,
+        commit: captured.commit,
+      });
+      const url = `${captured.repositoryUrl}/blob/${captured.commit}/${location.path.split('/').map(encodeURIComponent).join('/')}`;
+      const source = addSource(url, location.path, 'document_link', null, toolUseId);
+      if (call.sourceId !== source.source.id)
+        throw new ResearchWebError('REPOSITORY_SOURCE_MISMATCH');
+      material = {
+        id: `material_${randomUUID()}`,
+        sourceId: source.source.id,
+        version: 1,
+        kind: 'repository_file',
+        content: value.read.content,
+        repositoryLocation: location,
+        assetIds: [],
+        segments: [],
+        framePositions: [],
+        capturedAt: now(),
+        truncated: false,
+        coverage: null,
+        firstHandConfirmation: null,
+      };
+      snapshot!.materials.push({
+        material,
+        method: 'repository_read',
+        contentSha256: sha(value.read.content),
+        responseSha256: sha(value.read.content),
+        finalUrl: url,
+        redirects: [],
+        toolUseId,
+        extractionVersion: value.read.resumed ? 'repository-resumed-v1' : 'repository-source-v1',
+        textOffset: null,
+        contentKind: 'text',
+      });
+      call.materialIds = [material.id];
+    }
+    call.status = value.errorCode ? 'failed' : 'succeeded';
+    call.errorCode = value.errorCode ?? null;
+    call.finishedAt = now();
+    await save();
+    return material;
+  }
   async function getRecords() {
     const state = await getSnapshot();
     if (state.calls.some((c) => c.status === 'running'))
@@ -599,10 +902,18 @@ export function createResearchWebController(options: ResearchWebOptions = {}) {
   }
   async function validateResultRecords(result: ResearchAcceptedResult) {
     const state = await getSnapshot();
+    validateResearchMediaRegistry(state, context!);
+    validateResearchMediaWarnings(state, result);
     if (state.calls.some((c) => c.status === 'running'))
       throw new ResearchWebError('WEB_CALLS_PENDING');
     if (
-      result.report.status === 'completed' &&
+      result.status === 'completed' &&
+      !context!.runtimeContext.sourceMode &&
+      (await getFollowUp()).sources.some((source) => source.status !== 'read')
+    )
+      throw new ResearchWebError('SEARCH_FOLLOW_UP_MISSING');
+    if (
+      result.status === 'completed' &&
       context!.runtimeContext.requiredSearchSites.some(
         (site) =>
           !state.calls.some(
@@ -613,13 +924,10 @@ export function createResearchWebController(options: ResearchWebOptions = {}) {
       throw new ResearchWebError('CURRENT_ROUND_SEARCH_MISSING');
     for (const source of result.sources)
       if (!state.sources.some((s) => same(s.source, source)))
-        throw new ResearchWebError('UNREGISTERED_REPORT_SOURCE');
+        throw new ResearchWebError('UNREGISTERED_COLLECTION_SOURCE');
     for (const m of result.materials)
-      if (
-        !['transcript', 'subtitles', 'frames'].includes(m.kind) &&
-        !state.materials.some((record) => same(record.material, m))
-      )
-        throw new ResearchWebError('UNREGISTERED_REPORT_MATERIAL');
+      if (!state.materials.some((record) => same(record.material, m)))
+        throw new ResearchWebError('UNREGISTERED_COLLECTION_MATERIAL');
     const calls = state.calls.filter((c) => c.countsTowardLimit && c.status !== 'running');
     for (const call of calls) {
       const expected = {
@@ -637,9 +945,7 @@ export function createResearchWebController(options: ResearchWebOptions = {}) {
       if (!result.toolAttempts.some((a) => same(a, expected)))
         throw new ResearchWebError('WEB_ATTEMPT_MISSING');
     }
-    for (const call of result.toolAttempts.filter(
-      (a) => a.toolName === 'WebSearch' || a.toolName === 'WebFetch',
-    ))
+    for (const call of result.toolAttempts)
       if (!calls.some((c) => c.id === call.id)) throw new ResearchWebError('WEB_ATTEMPT_FORGED');
   }
   async function close() {
@@ -653,12 +959,42 @@ export function createResearchWebController(options: ResearchWebOptions = {}) {
   return {
     config: { ...config },
     bind,
+    /** Direct host README read; no SDK response is fabricated or round-tripped. */
+    async readReadme(request: Omit<WebToolRequest, 'toolName'>) {
+      if (
+        request.toolInput &&
+        typeof request.toolInput === 'object' &&
+        'url' in request.toolInput &&
+        String(request.toolInput.url).replace(/\/$/, '') !==
+          request.researchContext.selectedProject.repositoryUrl.replace(/\/$/, '')
+      )
+        throw new ResearchWebError('README_SCOPE_REQUIRED');
+      try {
+        const permission = await prepare({ ...request, toolName: 'WebFetch' });
+        if (!permission.allowed) return null;
+        return await complete(
+          request.toolUseId,
+          { code: 200, url: (request.toolInput as { url: string }).url, result: '' },
+          true,
+        );
+      } catch (error) {
+        request.signal.throwIfAborted();
+        const call = (await getSnapshot()).calls.find((c) => c.toolUseId === request.toolUseId);
+        if (call?.status === 'failed' && call.errorCode === 'TOOL_TIMEOUT') return null;
+        throw error;
+      }
+    },
     prepare,
     complete,
     failure,
     getSnapshot,
     resolveSource,
     getRecords,
+    getFollowUp,
+    beginRepository,
+    completeRepository,
+    beginMedia,
+    completeMedia,
     validateResultRecords,
     close,
   };

@@ -1,5 +1,11 @@
 # D1 接口契约说明
 
+2026-11-12 P1-5 接线：新增同团队 `GET /tasks/:taskId/memory-context`，按当前或指定历史执行轮分页查询提供/失效引用及待重跑记录。私有查询释放正文前登记准确版本，禁用/删除按整轮撤销未人工批准依据，受影响旧稿不能继续编辑、审核、批准；已人工批准的原版本继续沿既有发布流程。`pending_runtime` 明确表示等待运行链接入，不表示已重跑。新迁移 0024 待部署，详见 [引用与撤销验收](../acceptance/d12-memory-context-2026-11-12.md)。
+
+2026-11-12 P1-3 搜索已接线：`GET /memories` 仅接受 `purpose=management`，可用 `query` 做字面查找，覆盖候选/禁用项；删除记录只匹配保留元数据。`POST /memories/search` 为人工主动语义查询，仅返回有效已确认经验，按账号、角色、用途及可选任务复核适用范围。该 POST 为只读查询，要求 Session 与 Origin/CSRF，不要求或保存 `Idempotency-Key`，每次显式请求均可能产生嵌入费用，返回 `meta.replayed=false`；没有索引时不调用嵌入，临时检索失败至多自动重试一次。Agent 仍通过独立私有执行权入口检索。详见 [搜索验收](../acceptance/d12-memory-management-search-2026-11-12.md)。
+
+2026-11-10：D9 三个研究命令、报告查询及 Research 执行链已接线并离线验证，见[执行链验收与启用方案](../acceptance/d9-research-execution-2026-11-10.md)。默认关闭，未显式配置时命令返回 503、无业务写入；202 仅表示提交和排队，不表示研究完成。新资料存储迁移尚未应用业务库，真实付费联调待确认。下文历史能力描述以此更新为准。
+
 版本 0.1，2026-10-27，供前后端及测试共同走查。范围：单团队、单微博账号、单条纯文案；批准后由用户另行点击发布，不支持定时发布。
 
 ## 交付与权威来源
@@ -16,7 +22,7 @@
 
 前缀 `/api/v1`；JSON UTF-8；时间为 UTC ISO 8601，页面按用户时区展示。ID 不透明、大小写敏感，1—128 位 `[A-Za-z0-9_-]`；不得从 ID 推测团队归属。所有路径对象逐级验证同团队/任务/账号，跨团队按 404 返回。分页默认 20、最多 100，`nextCursor=null` 表示结束；游标包括过滤快照和排序位置，过滤改变须从第一页开始；无效游标 400。除任务另有约定，历史按创建时间及 ID 降序。
 
-未列出的请求字段拒绝，避免客户端任意设置 status、createdBy、teamId、contentHash 或确认人。ID、操作者、时间、摘要由服务端生成/校验。`expectedRevision` 是读取时 Task.revision，正安全整数；`versionNo` 只用于显示；`expectedVersion` 是成员/记忆/配置/盲评对象版本。内容保存同时提交 `baseContentVersionId`，首次无版本必须显式为 null。空白正文拒绝；正文不自动 trim、替换标点或改换行。20000 字符是传输上限，不代表平台发文长度；平台约束通过可配置规则校验。
+未列出的请求字段拒绝，避免客户端任意设置 status、createdBy、teamId、contentHash 或确认人。ID、操作者、时间、摘要由服务端生成/校验。`expectedRevision` 是读取时 Task.revision，正安全整数；`versionNo` 只用于显示；`expectedVersion` 是成员、记忆或配置对象版本。内容保存同时提交 `baseContentVersionId`，首次无版本必须显式为 null。空白正文拒绝；正文不自动 trim、替换标点或改换行。20000 字符是传输上限，不代表平台发文长度；平台约束通过可配置规则校验。
 
 成功响应统一：
 
@@ -36,7 +42,7 @@
 | 能力                                                   | 运营人员                 | 管理员 |
 | ------------------------------------------------------ | ------------------------ | ------ |
 | 同团队任务、版本、审核、批准、人工裁决、发布/回填/核实 | 允许（含批准自己的内容） | 允许   |
-| 手动复盘、业务记忆治理、人工确认候选、离线评测与盲评   | 允许，记录依据与操作者   | 允许   |
+| 手动复盘、业务记忆治理、人工确认候选、离线评测         | 允许，记录依据与操作者   | 允许   |
 | 成员管理、官方授权入口、完整基础配置查询/更新          | 禁止                     | 允许   |
 | 明文凭据读取                                           | 不提供                   | 不提供 |
 
@@ -116,7 +122,7 @@
 | Memory / MemorySyncJob       | type/status/syncStatus 独立；version 为业务版本；targetVersion 为同步目标；deleted 正文 null；lastError/targetScopes 解释未完成范围            | 详情、列表、同步记录；不等待索引同步才停止召回           |
 | Reflection                   | observations 与 hypotheses 分列；evidenceRefs 为可查证据；uncertainties 保留局限；candidateMemoryIds 是候选，不是正式策略                      | 复盘历史与详情；保存候选后刷新记忆列表                   |
 | Config / Member / Account    | version 用于并发；账号只返回授权状态与官方发布可用性；配置只保存安全引用，不包含明文凭据                                                       | 设置数据、当前成员权限、受影响任务资格                   |
-| Experiment / BlindItem       | offline 必须 true；摘要包含失败和限制；盲评内容中无分组/模型/轨迹；item=null 表示完成                                                          | 实验摘要、盲评剩余数量；绝不刷新实际发布成功             |
+| Experiment                   | `offline` 必须为 `true`，摘要包含失败样本和限制                                                                                                | 实验摘要独立于实际发布统计                               |
 
 ## 关键请求示例与验收走查
 
@@ -147,7 +153,7 @@ X-CSRF-Token: <session-token>
 | 10  | history、sourceRefs、scores.source、traceUrl | 无密钥/内部推理，来源可追溯        |
 | 11  | 发布未知与观测故障分离                       | Cloud 故障不重发、不回滚           |
 | 12  | reflection 与 candidate/confirmation         | 证据/假设/不确定性，零自动配置变化 |
-| 13  | offline 实验与匿名盲评                       | 固定条件、匿名评分、零实际发布     |
+| 13  | 离线对照实验                                 | 固定条件、结果摘要、零实际发布     |
 | 14  | officialPublishAvailable 与授权校验          | 权限开通后受控真实 API 专项核对    |
 
 待确认：生产登录部署、平台格式与官方查询能力、模型/工具超时及重试上限、外部 Cloud 留存及清理范围。本文给出的 HTTP 客户端超时/会话时长为可走查默认值，不作为供应商能力承诺。D1 仅完成设计、类型、结构校验与页面骨架，不能据此将上述业务 AC 标记通过。

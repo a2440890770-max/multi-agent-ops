@@ -285,7 +285,7 @@ export function PublicationRetry({
                 />
               </label>
               <Notice>
-                确认后复用原交接编号，新增一条发送记录，文案再次锁定并进入待人工发布。此操作不会自动发布微博。
+                确认后复用原交接编号，新增一条发送记录，文案再次锁定并进入待人工发布。此操作不会自动发布抖音。
               </Notice>
               <div className="button-row">
                 <button className="primary" type="submit" disabled={busy || !allowed}>

@@ -1,6 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { and, asc, eq, isNull, lte, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, isNull, lte, notInArray, sql } from 'drizzle-orm';
 import {
+  EditorialCommitSchema,
+  EditorialRunRequestSchema,
+  ContentContextSchema,
+  ReviewContextSchema,
+  type EditorialRunResponse,
   AgentRunCheckSchema,
   SupervisorContextSchema,
   SUPERVISOR_PROMPT_VERSION,
@@ -11,12 +16,26 @@ import {
   type SupervisorContext,
   type Failure,
   ResearchAuthorizationScopeSchema,
+  type ResearchAuthorizationScope,
   ResearchSubmissionRecordSchema,
   validateResearchResult,
   validateSupervisorDecision,
   type AgentRunRequest,
   type ResearchAcceptedResult,
+  AnalysisCheckpointSchema,
+  RepositoryResumeCheckpointSchema,
 } from '@multi-agent-ops/shared';
+import { readAcceptedGapIds } from './execution-metadata.js';
+import {
+  settleEditorialCycles,
+  beginEditorial,
+  adoptEditorial,
+  parseEditorialContext,
+  validateEditorialAccepted,
+  finalizeEditorialCycle,
+} from './editorial-execution-service.js';
+import { lockEditorialTeam } from './editorial-state.js';
+import { assertAttemptMemoryUsable } from './memory/context-service.js';
 import type { createBusinessDatabase } from './database.js';
 import { AgentClient, AgentServiceError } from './agent-client.js';
 import { AgentConfigurationSchema } from './agent-execution-config.js';
@@ -30,12 +49,13 @@ import {
   pauseActiveTime,
   type CallReservation,
 } from './execution-control.js';
+import { writeTraceColumns } from './observability-traces.js';
 import {
   executionNow,
   recoverInterruptedExecutions,
   type ExecutionTransaction,
 } from './execution-ownership.js';
-import { estimateTokenCostMicrosCny, pricedModelUsage } from './execution-pricing.js';
+import { pricedModelUsage } from './execution-pricing.js';
 import { researchPayloadHash } from './research-execution-service.js';
 import {
   auditEvents,
@@ -63,9 +83,22 @@ const releaseLease = {
   nextRunAt: null,
   activeSince: null,
 };
+const agentFailureMessages: Record<string, string> = {
+  SUPERVISOR_MODEL_BALANCE_INSUFFICIENT:
+    'DeepSeek API 余额不足，Supervisor 未能完成模型调用。请补充 API 余额后手动重新执行。',
+  EDITORIAL_MODEL_BALANCE_INSUFFICIENT:
+    '模型服务 DeepSeek 返回余额不足（HTTP 402），执行已停止；请补充模型账户余额后手动重新执行。',
+  XXAPI_BUSINESS_ERROR: 'GitHub 热榜供应商 XXAPI 返回业务失败，暂未取得榜单；请稍后重试。',
+  XXAPI_BUSINESS_RESPONSE_INVALID:
+    'GitHub 热榜供应商 XXAPI 返回的数据格式无效，已停止；请核对接口返回格式。',
+  AGENT_REQUEST_TIMEOUT: '等待 Agent 服务响应超时，已停止；请核对原因后人工重新执行。',
+  AGENT_NETWORK_ERROR: '后端与 Agent 服务连接失败或中断，已停止；请核对原因后人工重新执行。',
+  AGENT_REQUEST_CANCELLED: 'Agent 服务请求已取消，执行已停止。',
+};
 const failure = (code: string): Failure => ({
   code,
-  message: `真实执行未完成（${code}），已停止；请核对原因后人工重新执行。`,
+  message:
+    agentFailureMessages[code] ?? `真实执行未完成（${code}），已停止；请核对原因后人工重新执行。`,
   retryable: false,
 });
 
@@ -81,7 +114,8 @@ export class AgentTaskExecutor {
   private flights = new Map<string, { controller: AbortController; work: Promise<void> }>();
   constructor(
     private db: Database,
-    private client: Pick<AgentClient, 'acquireHotList' | 'runSupervisor'>,
+    private client: Pick<AgentClient, 'acquireHotList' | 'runSupervisor'> &
+      Partial<Pick<AgentClient, 'runEditorial'>>,
     policy: Partial<ExecutorPolicy> = {},
   ) {
     this.policy = { ...readExecutorPolicy({}), ...policy };
@@ -135,6 +169,7 @@ export class AgentTaskExecutor {
         ),
       );
     await recoverInterruptedExecutions(this.db);
+    await settleEditorialCycles(this.db);
   }
   private async heartbeat() {
     const clock = sql`clock_timestamp()`;
@@ -215,7 +250,15 @@ export class AgentTaskExecutor {
             row.step.inputSnapshotId === request.execution.inputSnapshotId &&
             request.contextHash ===
               createHash('sha256')
-                .update(JSON.stringify(SupervisorContextSchema.parse(row.step.frozenInput)))
+                .update(
+                  JSON.stringify(
+                    row.step.role === 'content'
+                      ? ContentContextSchema.parse(row.step.frozenInput)
+                      : row.step.role === 'review'
+                        ? ReviewContextSchema.parse(row.step.frozenInput)
+                        : SupervisorContextSchema.parse(row.step.frozenInput),
+                  ),
+                )
                 .digest('hex'));
       if (!valid) return false;
       if (request.phase === 'begin') {
@@ -234,7 +277,62 @@ export class AgentTaskExecutor {
       return true;
     });
   }
+  async stageEditorial(value: unknown) {
+    const parsed = EditorialCommitSchema.safeParse(value);
+    if (!parsed.success) return { accepted: false };
+    const { identity, result } = parsed.data;
+    if (!(await this.checkRun({ ...identity, phase: 'check' }))) return { accepted: false };
+    return this.db.transaction(async (tx) => {
+      const [task] = await tx.select().from(tasks).where(eq(tasks.id, identity.execution.taskId));
+      const [attempt] = await tx
+        .select()
+        .from(executionAttempts)
+        .where(eq(executionAttempts.id, identity.execution.attemptId));
+      if (!task || !attempt || identity.lease.executorId !== this.executorId)
+        return { accepted: false };
+      const current = await this.current(tx, {
+        task,
+        attempt: { ...attempt, claimToken: identity.lease.claimToken },
+      });
+      if (!current) return { accepted: false };
+      await assertAttemptMemoryUsable(tx, attempt.id);
+      const [step] = await tx
+        .select()
+        .from(executionSteps)
+        .where(eq(executionSteps.id, identity.execution.stepId))
+        .for('update');
+      if (!step || !['content', 'review'].includes(step.role) || step.status !== 'running')
+        return { accepted: false };
+      const [call] = await tx
+        .select()
+        .from(executionCalls)
+        .where(
+          and(
+            eq(executionCalls.id, identity.runId),
+            eq(executionCalls.stepId, step.id),
+            eq(executionCalls.status, 'running'),
+          ),
+        )
+        .for('update');
+      if (
+        !call ||
+        call.deadlineAt <= current.now ||
+        step.runtimeMetadata?.agentDispatchClaimed !== true ||
+        step.runtimeMetadata?.agentRunId !== identity.runId
+      )
+        return { accepted: false };
+      validateEditorialAccepted(step, result);
+      const prior = step.runtimeMetadata?.editorialStagedResult;
+      if (prior) return { accepted: researchPayloadHash(prior) === researchPayloadHash(result) };
+      await tx
+        .update(executionSteps)
+        .set({ runtimeMetadata: { ...step.runtimeMetadata, editorialStagedResult: result } })
+        .where(eq(executionSteps.id, step.id));
+      return { accepted: true };
+    });
+  }
   private async current(tx: ExecutionTransaction, job: Job) {
+    if (job.task.teamId) await lockEditorialTeam(tx, job.task.teamId);
     const [task] = await tx.select().from(tasks).where(eq(tasks.id, job.task.id)).for('update');
     const [attempt] = await tx
       .select()
@@ -263,6 +361,7 @@ export class AgentTaskExecutor {
   private async poll() {
     await recoverInterruptedExecutions(this.db);
     await expireControlledAttempts(this.db);
+    await settleEditorialCycles(this.db);
     while (!this.stopped && this.flights.size < this.policy.concurrency) {
       const job = await this.db.transaction(async (tx) => {
         const now = await executionNow(tx);
@@ -284,6 +383,7 @@ export class AgentTaskExecutor {
               isNull(tasks.publishedOperationId),
               eq(executionAttempts.executorMode, 'agent'),
               eq(executionAttempts.status, 'queued'),
+              notInArray(executionAttempts.id, [...this.flights.keys()]),
               isNull(executionAttempts.cancelRequestedAt),
               isNull(executionAttempts.executorId),
               lte(executionAttempts.nextRunAt, now),
@@ -324,8 +424,9 @@ export class AgentTaskExecutor {
       const controller = new AbortController();
       const work = Promise.resolve()
         .then(() => this.execute(job, controller))
-        .catch(async () => {
+        .catch(async (problem) => {
           // An uncertain DB commit is fenced, never retried as an external request.
+          console.error('真实执行异常，本次尝试已隔离；请据此排查：', problem);
           controller.abort();
           await this.db
             .update(executionAttempts)
@@ -390,8 +491,14 @@ export class AgentTaskExecutor {
       .orderBy(sql`${executionSteps.resultVersion} DESC`)
       .limit(1);
     const accepted =
-      latest?.validatedOutput && 'report' in latest.validatedOutput
-        ? [validateResearchResult(latest.validatedOutput)]
+      latest?.validatedOutput && 'materials' in latest.validatedOutput
+        ? [
+            validateResearchResult(
+              Object.fromEntries(
+                Object.entries(latest.validatedOutput).filter(([key]) => key !== 'extraction'),
+              ),
+            ),
+          ]
         : [];
     const [pending] = await tx
       .select()
@@ -402,19 +509,7 @@ export class AgentTaskExecutor {
           isNull(researchAuthorizations.consumedAt),
         ),
       );
-    let binding: AgentRunRequest['research'];
-    let inputs: SupervisorContext['researchContext']['inputs'] = null;
-    if (pending) {
-      if (!selection || !configuration.research)
-        throw new AgentServiceError('RESEARCH_NOT_CONFIGURED');
-      const scope = ResearchAuthorizationScopeSchema.parse(pending.scope);
-      if (
-        scope.generation !== job.attempt.generation ||
-        scope.selection.selectionId !== selection.id ||
-        scope.budget.webRequestMicrosCny !== configuration.research.webRequestMicrosCny ||
-        scope.baseResult?.id !== (accepted.at(-1)?.id ?? undefined)
-      )
-        throw new AgentServiceError('RESEARCH_SCOPE_INVALID');
+    const materialInputs = async (scope: ResearchAuthorizationScope) => {
       const rows = scope.submissionId
         ? await tx
             .select()
@@ -429,12 +524,15 @@ export class AgentTaskExecutor {
         : [];
       if (rows.length !== scope.submissionRecordCount)
         throw new AgentServiceError('RESEARCH_MATERIALS_INVALID');
-      const records = rows.map((r) => ResearchSubmissionRecordSchema.parse(r.record));
+      const records = [
+        ...rows.map((r) => ResearchSubmissionRecordSchema.parse(r.record)),
+        ...(scope.sourcePlan?.records ?? []),
+      ];
       const sources = new Map<string, (typeof records)[number]['source']>();
-      for (const ref of job.task.referenceInputs)
+      for (const ref of scope.sourcePlan ? [] : job.task.referenceInputs)
         if (ref.url) {
           const url = new URL(ref.url),
-            repository = new URL(selection.project.repositoryUrl);
+            repository = new URL(selection!.project.repositoryUrl);
           const primary =
             url.origin === repository.origin &&
             (url.pathname.replace(/\/$/, '') === repository.pathname.replace(/\/$/, '') ||
@@ -450,7 +548,7 @@ export class AgentTaskExecutor {
         }
       for (const record of records) sources.set(record.source.id, record.source);
       const limits = scope.researchMethod.limits;
-      inputs = {
+      const built: SupervisorContext['researchContext']['inputs'] = {
         stepId: randomUUID(),
         mode: scope.mode,
         contentContext: {
@@ -467,7 +565,6 @@ export class AgentTaskExecutor {
         supplementScope: scope.supplementScope
           ? {
               questionIds: scope.supplementScope.questions.map((q) => q.id),
-              gapIds: scope.supplementScope.gaps.map((g) => g.id),
             }
           : null,
         runtimeContext: {
@@ -478,31 +575,129 @@ export class AgentTaskExecutor {
             version,
             requiredSections,
           })),
+          ...(scope.sourcePlan ? { sourceMode: scope.sourcePlan.mode } : {}),
+          ...(scope.sourcePlan?.repositoryAnalysis
+            ? { repositoryAnalysis: scope.sourcePlan.repositoryAnalysis }
+            : {}),
           requiredSearchSites: scope.sources.requiredSearchSites,
           toolPolicyVersion: scope.researchMethod.toolPolicyVersion,
           configVersion: job.attempt.configVersion,
           limits: {
             ...limits,
-            maxBudgetUsd: Math.min(0.1, limits.maxBudgetUsd, configuration.supervisor.maxBudgetUsd),
+            maxBudgetUsd: null,
           },
         },
       };
+      return { limits, inputs: built };
+    };
+    let binding: AgentRunRequest['research'];
+    let inputs: SupervisorContext['researchContext']['inputs'] = null;
+    let sourceMode: 'readme_only' | 'provided' | undefined;
+    if (pending) {
+      if (!selection || !configuration.research)
+        throw new AgentServiceError('RESEARCH_NOT_CONFIGURED');
+      const scope = ResearchAuthorizationScopeSchema.parse(pending.scope);
+      if (
+        scope.generation !== job.attempt.generation ||
+        scope.selection.selectionId !== selection.id ||
+        scope.budget.webRequestMicrosCny !== configuration.research.webRequestMicrosCny ||
+        scope.baseResult?.id !== (accepted.at(-1)?.id ?? undefined)
+      )
+        throw new AgentServiceError('RESEARCH_SCOPE_INVALID');
+      const built = await materialInputs(scope);
+      inputs = built.inputs;
+      sourceMode = scope.sourcePlan?.mode;
+      const resumeFrom = step.runtimeMetadata?.repositoryResumeFromAttemptId;
+      const [prior] =
+        typeof resumeFrom === 'string' && scope.sourcePlan?.repositoryAnalysis
+          ? await tx
+              .select({ metadata: executionSteps.runtimeMetadata })
+              .from(executionSteps)
+              .innerJoin(executionAttempts, eq(executionSteps.attemptId, executionAttempts.id))
+              .where(
+                and(
+                  eq(executionAttempts.id, resumeFrom),
+                  eq(executionAttempts.taskId, job.task.id),
+                  eq(executionSteps.role, 'research'),
+                  sql`${executionAttempts.attemptNo} < ${job.attempt.attemptNo}`,
+                  sql`${executionSteps.runtimeMetadata} ? 'repositoryCheckpoint'`,
+                ),
+              )
+              .orderBy(desc(executionSteps.ordinal))
+              .limit(1)
+          : [];
+      const checkpoint = RepositoryResumeCheckpointSchema.safeParse(
+        prior?.metadata?.repositoryCheckpoint,
+      );
       binding = {
         scope,
+        ...(scope.repositoryTarget ? { repositoryTarget: scope.repositoryTarget } : {}),
+        ...(checkpoint.success &&
+        checkpoint.data.repositoryUrl === scope.selection.repositoryUrl.replace(/\/$/, '') &&
+        checkpoint.data.depth === scope.sourcePlan?.repositoryAnalysis?.depth
+          ? { repositoryCheckpoint: checkpoint.data }
+          : {}),
+        ...(scope.sourcePlan
+          ? {
+              analysisCheckpoints: (
+                await tx
+                  .select({ metadata: executionSteps.runtimeMetadata })
+                  .from(executionSteps)
+                  .where(
+                    and(
+                      eq(executionSteps.attemptId, job.attempt.id),
+                      eq(executionSteps.role, 'research'),
+                    ),
+                  )
+                  .orderBy(desc(executionSteps.ordinal))
+              )
+                .flatMap((row) => {
+                  const parsed = AnalysisCheckpointSchema.array()
+                    .max(1024)
+                    .safeParse(row.metadata?.analysisChunks ?? []);
+                  return parsed.success ? parsed.data : [];
+                })
+                .filter((c, i, all) => all.findIndex((v) => v.key === c.key) === i)
+                .slice(0, 1024),
+            }
+          : {}),
         webConfig: {
           ...configuration.research.webConfig,
           maxSearchCalls: Math.min(
             configuration.research.webConfig.maxSearchCalls,
-            limits.maxSearchCalls,
+            built.limits.maxSearchCalls,
           ),
           maxFetchCalls: Math.min(
             configuration.research.webConfig.maxFetchCalls,
-            limits.maxFetchCalls,
+            built.limits.maxFetchCalls,
           ),
         },
       };
+    } else if (step.authorizationId && selection) {
+      // 用户接受缺口后重新判断：复用该资料包所属授权的资料与来源模式，
+      // 但不提供研究执行通道（授权已消费，不得再次取证）。
+      const [reused] = await tx
+        .select()
+        .from(researchAuthorizations)
+        .where(
+          and(
+            eq(researchAuthorizations.id, step.authorizationId),
+            eq(researchAuthorizations.attemptId, job.attempt.id),
+          ),
+        );
+      if (reused) {
+        const scope = ResearchAuthorizationScopeSchema.parse(reused.scope);
+        if (
+          scope.generation === job.attempt.generation &&
+          scope.selection.selectionId === selection.id
+        ) {
+          inputs = (await materialInputs(scope)).inputs;
+          sourceMode = scope.sourcePlan?.mode;
+        }
+      }
     }
     const context = SupervisorContextSchema.parse({
+      ...(sourceMode ? { sourceMode } : {}),
       schemaVersion: '2.0',
       execution: {
         taskId: job.task.id,
@@ -511,15 +706,18 @@ export class AgentTaskExecutor {
         inputSnapshotId: randomUUID(),
       },
       trigger:
-        step.runtimeMetadata?.trigger === 'materials_submitted'
-          ? 'additional_research_authorized'
-          : job.attempt.clarifications.length
-            ? 'clarification_answered'
-            : selection
-              ? 'project_selected'
-              : 'hot_list_loaded',
+        step.runtimeMetadata?.trigger === 'gaps_accepted'
+          ? 'gaps_accepted'
+          : step.runtimeMetadata?.trigger === 'materials_submitted'
+            ? 'additional_research_authorized'
+            : job.attempt.clarifications.length
+              ? 'clarification_answered'
+              : selection
+                ? 'project_selected'
+                : 'hot_list_loaded',
       hotList: hot.snapshot.list,
       selectedProject: selection?.project ?? null,
+      acceptedGapIds: readAcceptedGapIds(step.runtimeMetadata),
       task: {
         title: job.task.title,
         originalRequest: job.task.originalRequest,
@@ -536,7 +734,12 @@ export class AgentTaskExecutor {
       },
       runtimePolicy: {
         stage: 'D9',
-        allowedSubagents: binding ? ['research'] : [],
+        allowedSubagents:
+          binding &&
+          (binding.scope.sourcePlan?.repositoryAnalysis ||
+            binding.scope.sourcePlan?.mode !== 'readme_only')
+            ? ['research']
+            : [],
         configVersion: job.attempt.configVersion,
         promptVersion: SUPERVISOR_PROMPT_VERSION,
         toolPolicyVersion: SUPERVISOR_TOOL_POLICY_VERSION,
@@ -549,7 +752,7 @@ export class AgentTaskExecutor {
     return { context, accepted, ...(binding ? { binding } : {}) };
   }
   private async execute(job: Job, controller: AbortController) {
-    for (let stage = 0; stage < 2 && !controller.signal.aborted; stage++) {
+    for (let stage = 0; stage < 12 && !controller.signal.aborted; stage++) {
       const prepared = await this.db.transaction(async (tx) => {
         const current = await this.current(tx, job);
         if (!current || current.attempt.configSnapshot.mode !== 'agent') return;
@@ -567,6 +770,9 @@ export class AgentTaskExecutor {
           current.attempt.configSnapshot.configuration.runtime,
         );
         const hotList = step.runtimeMetadata?.kind === 'github_hot';
+        const editorialContext = ['content', 'review'].includes(step.role)
+          ? parseEditorialContext(step)
+          : undefined;
         // Selected tasks reuse the original board; only an explicit authorization can research.
         const [selection] = await tx
           .select({ id: projectSelections.id })
@@ -579,7 +785,7 @@ export class AgentTaskExecutor {
         let context: SupervisorContext | undefined;
         let researchInput: Awaited<ReturnType<AgentTaskExecutor['context']>> | undefined;
         try {
-          if (!hotList) {
+          if (!hotList && !editorialContext) {
             researchInput = await this.context(tx, current, step);
             context = researchInput.context;
           }
@@ -614,44 +820,20 @@ export class AgentTaskExecutor {
           maxCostMicrosCny: 0,
           pricingRef: 'xxapi:provider_fee_unknown:v1',
         };
-        const webFee = researchInput?.binding
-          ? (researchInput.binding.webConfig.maxSearchCalls +
-              researchInput.binding.webConfig.maxFetchCalls) *
-            researchInput.binding.scope.budget.webRequestMicrosCny!
-          : 0;
         if (!hotList) {
-          const price = configuration.pricing;
-          const rate = Math.max(price.inputMicrosCnyPerMillion, price.outputMicrosCnyPerMillion);
-          const remainingCost =
-            budget.limits.maxCostMicrosCny - budget.chargedCostMicrosCny - webFee;
-          const maxTokens = Math.min(
-            configuration.maxSessionTokens,
-            budget.limits.maxTokens - budget.chargedTokens,
-            rate ? Math.floor((remainingCost * 1_000_000) / rate) : configuration.maxSessionTokens,
-          );
-          if (maxTokens < configuration.supervisor.maxOutputTokens || remainingCost < 0) {
-            await endControlledAttempt(
-              tx,
-              current,
-              current.now,
-              failure('EXECUTION_BUDGET_EXCEEDED'),
-            );
-            return;
-          }
           reservation = {
             kind: 'model',
-            maxTokens,
-            maxCostMicrosCny:
-              webFee +
-              estimateTokenCostMicrosCny(maxTokens, 0, {
-                ...price,
-                inputMicrosCnyPerMillion: rate,
-              }),
-            pricingRef: `${price.version};input=${price.inputMicrosCnyPerMillion};output=${price.outputMicrosCnyPerMillion};web-reservation=${webFee};reservation=max_rate;unit=microCNY/1M`,
+            maxTokens: 0,
+            maxCostMicrosCny: 0,
+            pricingRef: `${configuration.pricing.version};usage=observed;unit=microCNY/1M`,
           };
         }
         const admitted = await admitControlledCall(tx, current, current.now, reservation, {
-          toolName: hotList ? 'xxapi.githubhot' : 'runSupervisor',
+          toolName: hotList
+            ? 'xxapi.githubhot'
+            : editorialContext
+              ? 'runEditorialSupervisor'
+              : 'runSupervisor',
           stepId: step.id,
         });
         if (admitted.failure) {
@@ -668,6 +850,7 @@ export class AgentTaskExecutor {
           call: admitted.call,
           hotList,
           researchInput,
+          editorialContext,
         };
       });
       if (!prepared) return;
@@ -682,7 +865,10 @@ export class AgentTaskExecutor {
           taskId: job.task.id,
           attemptId: job.attempt.id,
           stepId: prepared.step.id,
-          inputSnapshotId: prepared.context?.execution.inputSnapshotId ?? prepared.step.id,
+          inputSnapshotId:
+            prepared.editorialContext?.execution.inputSnapshotId ??
+            prepared.context?.execution.inputSnapshotId ??
+            prepared.step.id,
         },
       };
       const remainingMs =
@@ -692,13 +878,33 @@ export class AgentTaskExecutor {
         AbortSignal.timeout(Math.max(1, remainingMs)),
       ]);
       let output: AgentRunResponse | undefined;
+      let editorialOutput: EditorialRunResponse | undefined;
       let acquisition: GithubHotAcquisition | undefined;
       let error: Failure | undefined;
       let diagnostic: AgentServiceError['diagnostic'];
+      let agentFailure: AgentServiceError['failure'];
       try {
         if (remainingMs <= 0) throw new AgentServiceError('EXECUTION_CALL_TIMEOUT');
         if (prepared.hotList) acquisition = await this.client.acquireHotList(identity, signal);
-        else
+        else if (prepared.editorialContext) {
+          if (!this.client.runEditorial) throw new AgentServiceError('EDITORIAL_NOT_CONFIGURED');
+          editorialOutput = await this.client.runEditorial(
+            EditorialRunRequestSchema.parse({
+              protocolVersion: 1,
+              runId: identity.runId,
+              lease: identity.lease,
+              kind: prepared.step.role,
+              context: prepared.editorialContext,
+              resultId: prepared.step.runtimeMetadata!.editorialResultId,
+              limits: {
+                ...prepared.configuration.supervisor,
+                timeoutMs: Math.min(remainingMs, prepared.configuration.supervisor.timeoutMs),
+              },
+              maxTotalTokens: null,
+            }),
+            signal,
+          );
+        } else
           output = await this.client.runSupervisor(
             {
               protocolVersion: 1,
@@ -709,7 +915,7 @@ export class AgentTaskExecutor {
                 ...prepared.configuration.supervisor,
                 timeoutMs: Math.min(remainingMs, prepared.configuration.supervisor.timeoutMs),
               },
-              maxTotalTokens: prepared.reservation.maxTokens,
+              maxTotalTokens: null,
               acceptedResearchResults: prepared.researchInput?.accepted ?? [],
               ...(prepared.researchInput?.binding
                 ? { research: prepared.researchInput.binding }
@@ -718,7 +924,10 @@ export class AgentTaskExecutor {
             signal,
           );
       } catch (problem) {
-        if (problem instanceof AgentServiceError) diagnostic = problem.diagnostic;
+        if (problem instanceof AgentServiceError) {
+          diagnostic = problem.diagnostic;
+          agentFailure = problem.failure;
+        }
         error = failure(
           problem instanceof AgentServiceError ? problem.code : 'AGENT_EXECUTION_FAILED',
         );
@@ -726,35 +935,40 @@ export class AgentTaskExecutor {
       const advance = await this.db.transaction(async (tx) => {
         const current = await this.current(tx, job);
         if (!current) return false;
-        if (diagnostic)
+        if (diagnostic || agentFailure)
           await tx
             .update(executionSteps)
             .set({
-              runtimeMetadata: sql`coalesce(${executionSteps.runtimeMetadata}, '{}'::jsonb) || ${JSON.stringify({ structuredOutputDiagnostic: diagnostic })}::jsonb`,
+              runtimeMetadata: sql`coalesce(${executionSteps.runtimeMetadata}, '{}'::jsonb) || ${JSON.stringify({ structuredOutputDiagnostic: diagnostic, agentFailure })}::jsonb`,
             })
             .where(eq(executionSteps.id, prepared.step.id));
-        const usage = output?.result.metadata.modelUsage;
-        if (output?.result.metadata.sessionId)
+        const usage = editorialOutput?.metadata.modelUsage ?? output?.result.metadata.modelUsage;
+        const sessionId = editorialOutput?.metadata.sessionId ?? output?.result.metadata.sessionId;
+        if (sessionId)
           await tx
             .update(executionCalls)
-            .set({ sdkSessionId: output.result.metadata.sessionId })
+            .set({ sdkSessionId: sessionId })
             .where(
               and(eq(executionCalls.id, prepared.call.id), eq(executionCalls.status, 'running')),
             );
-        const result = usage?.length
-          ? pricedModelUsage(
-              usage.reduce((sum, row) => sum + row.inputTokens, 0),
-              usage.reduce((sum, row) => sum + row.outputTokens, 0),
-              prepared.configuration.pricing,
-            )
-          : undefined;
+        const result =
+          usage?.length || prepared.researchInput?.binding
+            ? pricedModelUsage(
+                usage?.reduce((sum, row) => sum + row.inputTokens, 0) ?? 0,
+                usage?.reduce((sum, row) => sum + row.outputTokens, 0) ?? 0,
+                prepared.configuration.pricing,
+              )
+            : undefined;
         if (result?.usage && prepared.researchInput?.binding) {
           const authorizationId = prepared.context!.researchContext.authorizationId!;
           const [registry] = await tx
             .select()
             .from(researchRegistries)
             .where(eq(researchRegistries.authorizationId, authorizationId));
-          const calls = registry?.snapshot.calls.filter((c) => c.countsTowardLimit).length ?? 0;
+          const calls =
+            registry?.snapshot.calls.filter(
+              (c) => c.countsTowardLimit && ['WebSearch', 'WebFetch'].includes(c.toolName),
+            ).length ?? 0;
           result.usage.estimatedCostMicrosCny =
             (result.usage.estimatedCostMicrosCny ?? 0) +
             calls * prepared.researchInput.binding.scope.budget.webRequestMicrosCny!;
@@ -765,7 +979,11 @@ export class AgentTaskExecutor {
           canRetry: false,
           timedOut: current.now >= prepared.call.deadlineAt,
         });
-        if (action !== 'advance') return false;
+        if (action !== 'advance') {
+          await finalizeEditorialCycle(tx, current, 'failed', error ?? null);
+          return false;
+        }
+        if (editorialOutput) return adoptEditorial(tx, current, prepared.step, editorialOutput);
         if (acquisition) {
           await tx.insert(githubHotSnapshots).values({
             id: acquisition.list.id,
@@ -817,8 +1035,8 @@ export class AgentTaskExecutor {
           )
           .orderBy(sql`${executionSteps.resultVersion} DESC`)
           .limit(1);
-        const latestReport =
-          persisted[0]?.validatedOutput && 'report' in persisted[0].validatedOutput
+        const latestResult =
+          persisted[0]?.validatedOutput && 'materials' in persisted[0].validatedOutput
             ? persisted[0].validatedOutput
             : null;
         for (const report of output.result.researchResults) {
@@ -833,13 +1051,39 @@ export class AgentTaskExecutor {
             );
           if (
             !stored ||
-            researchPayloadHash(stored.validatedOutput) !== researchPayloadHash(report)
+            researchPayloadHash(
+              'extraction' in report
+                ? stored.validatedOutput
+                : Object.fromEntries(
+                    Object.entries(stored.validatedOutput ?? {}).filter(
+                      ([key]) => key !== 'extraction',
+                    ),
+                  ),
+            ) !== researchPayloadHash(report)
           )
             throw new Error('Uncommitted research response');
         }
-        if (latestReport && output.result.researchResults.at(-1)?.id !== latestReport.id)
+        if (latestResult && output.result.researchResults.at(-1)?.id !== latestResult.id)
           throw new Error('Stale research response');
         validateSupervisorDecision(decision, prepared.context!, output.result.researchResults);
+        const researchMetadata = persisted[0]?.runtimeMetadata;
+        const autoAcceptedGapIds =
+          decision.decision === 'ready_for_content' &&
+          researchMetadata?.trigger === 'gaps_auto_accepted' &&
+          researchMetadata.resultId === decision.researchResultId
+            ? readAcceptedGapIds(researchMetadata)
+            : [];
+        // 观测明细（SDK 消息分类、事件流）已由 Langfuse Trace 承担，只把业务需要的用量与计数落库。
+        const stepMetadata = { ...output.result.metadata };
+        delete stepMetadata.sdkTrace;
+        // 先写观测列：0030 的 research_step_guard_v16 禁止改终态步骤的任何列，
+        // 一旦下面的 update 把 status 置为 completed，langfuse_trace_* 就再也写不进去。
+        await writeTraceColumns(tx, {
+          attemptId: job.attempt.id,
+          stepId: prepared.step.id,
+          trace: output.result.metadata.trace,
+          now: current.now,
+        });
         await tx
           .update(executionSteps)
           .set({
@@ -849,28 +1093,49 @@ export class AgentTaskExecutor {
             durationMs: Math.max(0, current.now.getTime() - prepared.now.getTime()),
             runtimeMetadata: {
               kind: 'supervisor',
-              ...output.result.metadata,
-              events: output.events,
+              ...stepMetadata,
+              ...(autoAcceptedGapIds.length
+                ? {
+                    trigger: 'gaps_auto_accepted',
+                    resultId: researchMetadata!.resultId,
+                    acceptedGapIds: autoAcceptedGapIds,
+                  }
+                : {}),
             },
           })
           .where(eq(executionSteps.id, prepared.step.id));
+        if (decision.decision === 'ready_for_content') {
+          await beginEditorial(tx, current, decision, prepared.step, autoAcceptedGapIds);
+          return true;
+        }
         await pauseActiveTime(tx, current.attempt, current.now);
         const status =
           decision.decision === 'needs_clarification'
             ? ('awaiting_clarification' as const)
             : decision.decision === 'awaiting_selection'
               ? ('awaiting_selection' as const)
-              : decision.decision === 'needs_materials'
-                ? ('awaiting_materials' as const)
-                : ('awaiting_content' as const);
+              : decision.decision === 'analysis_failed'
+                ? ('awaiting_analysis' as const)
+                : decision.decision === 'needs_materials'
+                  ? ('awaiting_materials' as const)
+                  : decision.decision === 'retry_research' ||
+                      decision.decision === 'research_paused'
+                    ? ('awaiting_research_retry' as const)
+                    : ('awaiting_content' as const);
         const label =
           status === 'awaiting_clarification'
             ? '等待澄清'
             : status === 'awaiting_selection'
               ? '等待选题'
-              : status === 'awaiting_materials'
-                ? '等待补充资料或补查授权'
-                : '研究完成，等待创作';
+              : status === 'awaiting_analysis'
+                ? '资料已齐，分析失败，等待重试分析'
+                : status === 'awaiting_materials'
+                  ? '等待补充资料或补查授权'
+                  : status === 'awaiting_research_retry'
+                    ? decision.decision === 'research_paused'
+                      ? '仓库取证额度已用尽，等待重新授权'
+                      : '内部取证未完成，等待重试研究'
+                    : '正文已取得，等待信息提取';
         await tx
           .update(executionAttempts)
           .set({

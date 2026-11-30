@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { TaskMemoryCandidates } from './TaskMemoryCandidates.js';
 import type { TaskDetail } from '@multi-agent-ops/shared';
 import { Notice, PageTitle } from '../components.js';
 import { useAuth } from '../auth.js';
@@ -8,7 +9,10 @@ import { TaskExecutionControls, TaskExecutionHistory, useTaskExecution } from '.
 import { TaskTermination } from './TaskTermination.js';
 import { TaskExecutionProgress } from './TaskExecutionProgress.js';
 import { TaskClarifications } from './TaskClarifications.js';
+import { ContentPlanView } from './ContentPlanView.js';
 import { ManualEditorial } from './ManualEditorial.js';
+import { TaskResearch } from './TaskResearch.js';
+import { BrowserPublication } from './BrowserPublication.js';
 
 type LoadState =
   | { status: 'loading' }
@@ -143,7 +147,7 @@ function LoadedTaskDetail({ detail, reload }: { detail: TaskDetail; reload: () =
           ],
           ['审批状态', approvalLabels[detail.approval] ?? '未知状态'],
           ['发布状态', publicationLabels[detail.publication] ?? '未知状态'],
-          ['微博运营账号', detail.account?.displayName ?? '未绑定'],
+          ['抖音运营账号', detail.account?.displayName ?? '未绑定'],
         ].map(([label, value]) => (
           <div key={label}>
             <small>{label}</small>
@@ -159,6 +163,28 @@ function LoadedTaskDetail({ detail, reload }: { detail: TaskDetail; reload: () =
               {task.originalRequest}
             </div>
           </section>
+          {detail.agentExecution?.hotList && (
+            <section className="panel detail-panel" aria-labelledby="hot-list-title">
+              <h2 id="hot-list-title">GitHub 热榜候选</h2>
+              <p className="muted">
+                采集于 {date(detail.agentExecution.hotList.fetchedAt)} ·{' '}
+                {detail.agentExecution.hotList.rankingDescription}
+              </p>
+              {detail.agentExecution.lastDecision && (
+                <p>Supervisor：{detail.agentExecution.lastDecision.summary}</p>
+              )}
+              <ol>
+                {detail.agentExecution.hotList.items.map((item) => (
+                  <li key={item.id}>
+                    <a href={item.repositoryUrl} target="_blank" rel="noopener noreferrer">
+                      {item.title}
+                    </a>
+                    <p>{item.description}</p>
+                  </li>
+                ))}
+              </ol>
+            </section>
+          )}
           <section className="panel detail-panel" aria-labelledby="references-title">
             <h2 id="references-title">参考资料</h2>
             {task.referenceInputs.length ? (
@@ -181,20 +207,43 @@ function LoadedTaskDetail({ detail, reload }: { detail: TaskDetail; reload: () =
             )}
           </section>
           <TaskExecutionProgress detail={detail} />
+          <TaskMemoryCandidates detail={detail} />
+          {detail.agentExecution?.executorMode === 'agent' && (
+            <TaskResearch
+              key={task.id}
+              detail={detail}
+              onChanged={reload}
+              onRetryEditorial={() => execution.command('retry')}
+              blocked={execution.busy || !!execution.pending}
+            />
+          )}
           {detail.currentContent && (
             <section className="panel detail-panel">
               <h2>当前版本预览</h2>
-              {detail.currentContent.sourceKind === 'agent' && (
+              {detail.currentContent.sourceKind === 'agent' && !detail.currentContent.plan && (
                 <Notice tone="warning">模拟产出仅用于流程验证，不代表真实研究或审核结果。</Notice>
               )}
-              <div
-                className="task-original"
-                data-testid={
-                  detail.currentContent.sourceKind === 'agent' ? 'mock-output' : 'current-preview'
-                }
-              >
-                {detail.currentContent.body}
-              </div>
+              {detail.currentContent.plan ? (
+                <>
+                  <p className="muted">
+                    V{detail.currentContent.versionNo} ·{' '}
+                    {detail.currentContent.revisionRound
+                      ? `第 ${detail.currentContent.revisionRound} 次修改`
+                      : '初稿'}{' '}
+                    · 已使用 {detail.currentAttempt?.autoRevisionCount ?? 0} / 3 次自动修改
+                  </p>
+                  <ContentPlanView plan={detail.currentContent.plan} />
+                </>
+              ) : (
+                <div
+                  className="task-original"
+                  data-testid={
+                    detail.currentContent.sourceKind === 'agent' ? 'mock-output' : 'current-preview'
+                  }
+                >
+                  {detail.currentContent.body}
+                </div>
+              )}
             </section>
           )}
           <ManualEditorial detail={detail} onChanged={reload} />
@@ -229,11 +278,11 @@ function LoadedTaskDetail({ detail, reload }: { detail: TaskDetail; reload: () =
             </dl>
           </section>
           <section className="panel detail-panel">
-            <h2>微博运营账号</h2>
+            <h2>抖音运营账号</h2>
             {detail.account ? (
               <>
                 <p>{detail.account.displayName}</p>
-                <p>微博 UID：{detail.account.platformAccountId ?? '尚未登记'}</p>
+                <p>抖音账号标识：{detail.account.platformAccountId ?? '尚未登记'}</p>
                 <p>人工操作资格：{detail.account.manualPublishEnabled ? '已启用' : '未启用'}</p>
                 <p className="muted">
                   授权状态：
@@ -248,17 +297,12 @@ function LoadedTaskDetail({ detail, reload }: { detail: TaskDetail; reload: () =
               <p className="muted">未绑定，可在后续账号绑定功能接入后关联。</p>
             )}
           </section>
-          <section className="panel detail-panel">
-            <h2>后续操作</h2>
-            <p className="muted">
-              人工编辑、基础审核与版本批准已接通。真实模型执行及对外发布尚未接入。
-            </p>
-            <div className="button-row">
-              <button disabled>发布内容</button>
-            </div>
-          </section>
+          <a className="button" href="#browser-publication-title">
+            准备图文发布
+          </a>
         </aside>
       </div>
+      <BrowserPublication detail={detail} onChanged={reload} />
     </>
   );
 }

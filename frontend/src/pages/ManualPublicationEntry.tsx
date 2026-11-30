@@ -53,6 +53,9 @@ export function ManualPublicationEntry({
     return () => controller.current?.abort();
   }, [detail.task.revision, editorialBlocked]);
   const operation = detail.currentPublication;
+  const browserOperation = operation?.dispatches.some(
+    (d) => d.id === operation.currentDispatchId && d.channel === 'browser',
+  );
   useEffect(() => {
     if (
       operation &&
@@ -154,6 +157,7 @@ export function ManualPublicationEntry({
       setBusy(false);
     }
   }
+  if (browserOperation) return null;
   if (operation) {
     const { snapshot } = operation;
     return (
@@ -181,10 +185,11 @@ export function ManualPublicationEntry({
           }
         </Notice>
         <p>
-          目标账号：{snapshot.account.displayName} · 微博 UID：{snapshot.account.platformAccountId}
+          目标账号：{snapshot.account.displayName} · 抖音账号标识：
+          {snapshot.account.platformAccountId}
         </p>
         <a
-          href={`https://weibo.com/u/${snapshot.account.platformAccountId}`}
+          href={`https://www.douyin.com/user/${snapshot.account.platformAccountId}`}
           target="_blank"
           rel="noopener noreferrer"
         >
@@ -264,13 +269,13 @@ export function ManualPublicationEntry({
           <p>
             <strong>目标账号：{preview.account.displayName}</strong>
           </p>
-          <p>微博 UID：{preview.account.platformAccountId}</p>
+          <p>抖音账号标识：{preview.account.platformAccountId}</p>
           <a
-            href={`https://weibo.com/u/${preview.account.platformAccountId}`}
+            href={`https://www.douyin.com/user/${preview.account.platformAccountId}`}
             target="_blank"
             rel="noopener noreferrer"
           >
-            查看目标微博主页
+            查看目标抖音主页
           </a>
           <p>
             批准版本：V{preview.content.versionNo} · 批准人：{preview.approval.approvedBy}
@@ -286,7 +291,7 @@ export function ManualPublicationEntry({
             />
           </label>
           <Notice>
-            确认后将保存目标账号、批准版本与原文快照，并锁定文案及相关账号配置。随后由有权限人员手动发布微博。
+            确认后将保存目标账号、批准版本与原文快照，并锁定文案及相关账号配置。随后由有权限人员手动发布抖音。
           </Notice>
           <button className="primary" disabled={busy || !allowed} onClick={() => void handoff()}>
             确认创建交接并冻结文案

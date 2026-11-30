@@ -9,6 +9,7 @@ import type {
 import { useAuth } from '../auth.js';
 import { Notice } from '../components.js';
 import { allEditorialPages, editorialRequest } from '../editorial-api.js';
+import { ContentPlanView } from './ContentPlanView.js';
 import { PublicationHistory } from './PublicationResults.js';
 import { ManualPublicationEntry } from './ManualPublicationEntry.js';
 import { TaskRequestError } from '../task-api.js';
@@ -233,10 +234,11 @@ export function ManualEditorial({
     void submit({ kind, path: base + suffix, key: crypto.randomUUID(), body });
   }
   const review = detail.currentReview;
+  const currentRecords =
+    review?.records.filter((r) => r.contentVersionId === review.currentVersionId) ?? [];
   const subjective =
-    review?.records.flatMap((r) => r.blockingIssues).filter((i) => i.kind === 'subjective') ?? [];
-  const blocked =
-    review?.records.some((r) => r.blockingIssues.some((i) => i.kind !== 'subjective')) ?? false;
+    currentRecords.flatMap((r) => r.blockingIssues).filter((i) => i.kind === 'subjective') ?? [];
+  const blocked = currentRecords.some((r) => r.blockingIssues.some((i) => i.kind !== 'subjective'));
   const latestDecision = review ? decisions[review.id]?.[0] : null;
   const accepted =
     !blocked &&
@@ -249,9 +251,13 @@ export function ManualEditorial({
   return (
     <>
       <section className="panel detail-panel" aria-labelledby="manual-editor-title">
-        <h2 id="manual-editor-title">人工文案编辑</h2>
+        <h2 id="manual-editor-title">
+          {detail.currentContent?.plan ? '图文策划审核与批准' : '人工文案编辑'}
+        </h2>
         <p className="muted">
-          直接编写文案并保存新版本，再进行基础审核和批准，全程无需 Agent。每次保存都保留旧版本。
+          {detail.currentContent?.plan
+            ? '审核通过后批准当前版本，再到抖音发布区上传成品图片。换号导致原批准失效时，可按当前账号复核策划。'
+            : '直接编写文案并保存新版本，再进行基础审核和批准，全程无需 Agent。每次保存都保留旧版本。'}
         </p>
         {error && <Notice tone="danger">{error}</Notice>}
         {notice && <Notice tone="success">{notice}</Notice>}
@@ -266,12 +272,15 @@ export function ManualEditorial({
             rows={8}
             maxLength={20000}
             value={draft.body}
-            disabled={locked || !detail.actions.save.allowed}
+            disabled={locked || !detail.actions.save.allowed || !!detail.currentContent?.plan}
             onChange={(e) => saveDraft({ ...draft, body: e.target.value })}
           />
         </label>
         <p className="muted">
-          {[...draft.body].length} 字符；超过 280 字符可以保存，但会阻断审核通过和批准。
+          {[...draft.body].length} 字符
+          {detail.currentContent?.plan
+            ? '。审核覆盖策划文案。'
+            : '；超过 280 字符可以保存，但会阻断审核通过和批准。'}
         </p>
         {!detail.actions.save.allowed && <p className="muted">{detail.actions.save.reason}</p>}
         <div className="button-row">
@@ -362,7 +371,7 @@ export function ManualEditorial({
               )
             }
           >
-            提交基础审核
+            {detail.currentContent?.plan ? '按当前账号复核策划' : '提交基础审核'}
           </button>
           <button
             className="primary"
@@ -388,7 +397,9 @@ export function ManualEditorial({
         </div>
         {dirty && <p className="muted">存在未保存修改，请先保存新版本后审核和批准。</p>}
         <p className="muted">
-          允许创建者批准自己的文案。基础审核只检查字符数、纯文案格式和禁止词；事实与表达质量需要人工核实。
+          {detail.currentContent?.plan
+            ? '当前图文策划由 Review 审核；批准绑定当前完整策划版本。审核通过与人工批准是独立操作。'
+            : '允许创建者批准自己的文案。基础审核只检查字符数、纯文案格式和禁止词；事实与表达质量需要人工核实。'}
         </p>
         {detail.currentApproval && (
           <Notice tone={detail.currentApproval.status === 'approved' ? 'success' : 'warning'}>
@@ -414,7 +425,7 @@ export function ManualEditorial({
             <p>
               审核版本：{review.currentVersionId} · 配置 V{review.configVersion}
             </p>
-            {review.records.map((r) => (
+            {currentRecords.map((r) => (
               <div className="inset" key={r.id}>
                 <strong>{accepted ? '主观意见已裁决接受' : labels[r.outcome]}</strong>
                 <ul>
@@ -422,18 +433,35 @@ export function ManualEditorial({
                     <li key={c}>{c}</li>
                   ))}
                 </ul>
-                {!r.blockingIssues.length && <p>基础检查通过，没有阻断项。</p>}
+                {!r.blockingIssues.length && <p>当前版本审核通过，没有阻断项。</p>}
+                {r.details && <p>{r.details.summary}</p>}
+                {!!r.details?.suggestions.length && (
+                  <details>
+                    <summary>非阻断建议（不自动修改）</summary>
+                    <ul>
+                      {r.details.suggestions.map((item) => (
+                        <li key={item.id}>{item.message}</li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
                 {r.blockingIssues.map((i) => (
                   <p key={i.id} data-testid="review-issue">
-                    <strong>{i.kind === 'subjective' ? '主观意见' : '确定性阻断'}</strong>：
-                    {i.message}
+                    <strong>
+                      {i.kind === 'subjective'
+                        ? '主观意见'
+                        : i.kind === 'factual'
+                          ? '事实阻断'
+                          : '规则阻断'}
+                    </strong>
+                    ：{i.message}
                   </p>
                 ))}
               </div>
             ))}
             {blocked && (
               <Notice tone="warning">
-                确定性阻断不能人工放行。请修改文案、保存新版本后重新审核。
+                当前版本仍有阻断，不能批准。请根据审核原因补充资料或人工处理；非阻断建议不会触发自动修改。
               </Notice>
             )}
             {accepted && (
@@ -496,7 +524,8 @@ export function ManualEditorial({
         {versions.map((v) => (
           <article className="inset" key={v.id} data-testid="content-version">
             <strong>
-              V{v.versionNo} · {v.sourceKind === 'manual' ? '人工编辑' : '模拟产出'}
+              V{v.versionNo} ·{' '}
+              {v.plan ? 'Content 图文策划' : v.sourceKind === 'manual' ? '人工编辑' : '模拟产出'}
               {v.id === detail.task.currentContentVersionId ? ' · 当前版本' : ''}
             </strong>
             <p className="editorial-id">
@@ -524,7 +553,13 @@ export function ManualEditorial({
         {selectedVersion && (
           <div className="inset">
             <h3>历史版本 V{selectedVersion.versionNo} 预览</h3>
-            <pre className="task-original">{selectedVersion.body}</pre>
+            <>
+              {selectedVersion.plan ? (
+                <ContentPlanView plan={selectedVersion.plan} />
+              ) : (
+                <pre className="task-original">{selectedVersion.body}</pre>
+              )}
+            </>
             <button
               onClick={() => {
                 void editorialRequest(
@@ -569,13 +604,34 @@ export function ManualEditorial({
             <p className="editorial-id">
               文案版本：{r.currentVersionId} · 配置 V{r.configVersion} · 审核人：{r.requestedBy}
             </p>
-            {r.records
-              .flatMap((x) => x.blockingIssues)
-              .map((i) => (
-                <p key={i.id}>
-                  {i.kind === 'subjective' ? '主观意见' : '确定性阻断'}：{i.message}
-                </p>
-              ))}
+            {r.records.map((record) => (
+              <div key={record.id} className="inset">
+                <strong>
+                  内容版本 {record.contentVersionId} · {labels[record.outcome]}
+                </strong>
+                {record.details && <p>{record.details.summary}</p>}
+                {record.blockingIssues.map((issue) => (
+                  <p key={issue.id}>
+                    {issue.kind === 'subjective'
+                      ? '主观意见'
+                      : issue.kind === 'factual'
+                        ? '事实阻断'
+                        : '规则阻断'}
+                    ：{issue.message}
+                  </p>
+                ))}
+                {!!record.details?.suggestions.length && (
+                  <details>
+                    <summary>非阻断建议（不自动修改）</summary>
+                    <ul>
+                      {record.details.suggestions.map((item) => (
+                        <li key={item.id}>{item.message}</li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+              </div>
+            ))}
             {(decisions[r.id] ?? []).map((d) => (
               <div className="inset" key={d.id} data-testid="decision-history">
                 <strong>裁决理由</strong>

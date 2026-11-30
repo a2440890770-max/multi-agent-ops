@@ -33,7 +33,7 @@ test('执行器默认单并发，配置拒绝无法安全续租或无界并发�
     assert.throws(() => readExecutorPolicy(env));
 });
 
-test('第二批默认120秒调用及跨尝试预算，拒绝无界或矛盾的超时和重试配置', async () => {
+test('默认不设 Token 或花费预算，继续校验超时、重试和调用次数', async () => {
   const { readExecutionLimits } = await import('./execution-config.js');
   assert.deepEqual(readExecutionLimits({}), {
     callTimeoutMs: 120000,
@@ -42,8 +42,8 @@ test('第二批默认120秒调用及跨尝试预算，拒绝无界或矛盾的�
     maxRetries: 2,
     retryBaseMs: 2000,
     maxCalls: 50,
-    maxTokens: 100000,
-    maxCostMicrosCny: 1000000,
+    maxTokens: null,
+    maxCostMicrosCny: null,
   });
   for (const env of [
     { TASK_CALL_TIMEOUT_MS: '0' },
@@ -52,8 +52,16 @@ test('第二批默认120秒调用及跨尝试预算，拒绝无界或矛盾的�
     { TASK_TECHNICAL_MAX_RETRIES: '11' },
     { TASK_TECHNICAL_MAX_RETRIES: '-1' },
     { TASK_BUDGET_MAX_CALLS: '0' },
-    { TASK_BUDGET_MAX_TOKENS: '1.2' },
-    { TASK_BUDGET_MAX_COST_MICROS_CNY: 'Infinity' },
   ])
     assert.throws(() => readExecutionLimits(env));
+});
+
+test('历史环境变量不再恢复 Token 或花费硬限制', async () => {
+  const { readExecutionLimits } = await import('./execution-config.js');
+  const limits = readExecutionLimits({
+    TASK_BUDGET_MAX_TOKENS: '1',
+    TASK_BUDGET_MAX_COST_MICROS_CNY: '1',
+  });
+  assert.equal(limits.maxTokens, null);
+  assert.equal(limits.maxCostMicrosCny, null);
 });

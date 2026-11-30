@@ -5,8 +5,7 @@ export interface ExecutionPricing {
   inputMicrosCnyPerMillion: number;
   outputMicrosCnyPerMillion: number;
 }
-const quantity = (value: number) =>
-  Number.isSafeInteger(value) && value >= 0 && value <= 1_000_000_000_000;
+const quantity = (value: number) => Number.isSafeInteger(value) && value >= 0;
 
 /** No live prices or implicit USD/CNY conversion. Operators configure a versioned CNY tariff. */
 export function readExecutionPricing(
@@ -54,7 +53,7 @@ export function estimateTokenCostMicrosCny(
       BigInt(outputTokens) * BigInt(pricing.outputMicrosCnyPerMillion) +
       999_999n) /
     1_000_000n;
-  if (amount > 1_000_000_000_000n) throw new Error('单次调用估算费用超出支持范围。');
+  if (amount > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('费用记录超出整数精度范围。');
   return Number(amount);
 }
 export function pricedModelReservation(

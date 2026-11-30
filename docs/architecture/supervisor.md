@@ -1,6 +1,10 @@
 # D9 Supervisor 独立模块
 
-2026-11-10 更新：独立服务和后端执行链现已接线，真实 Supervisor 已成功返回结构化决定并进入等待选题。引用约定已统一为共享宿主清单，Prompt 为 `supervisor-d9-v3`，见[引用清单实现与验证](../acceptance/d9-backend-agent-pr-2026-11-10.md)。下文较早阶段的未接线说明保留为历史记录。
+2026-11-12 正文契约更新：Research 返回原文资料包，Supervisor 使用 `ready_for_extraction` 等待专门信息提取；不再依据 Research 报告直接交接 Content。最新字段与边界见 [正文契约](research-schema.md)。下文的报告/创作交接描述属于此前分析链路。
+
+> 2026-11-12 运行链更新：Research 后自动进入 Content → Review；只修订阻断问题，最多三次。已接通原生子 Agent 分派、后端提交、Review 按需经验查询、逐版历史与人工批准页面。采用逐步骤冻结输入和独立 SDK 会话；下文“未接入/无工具”说明保留为早期阶段记录。本机业务库已应用 0025（26 项已应用、0 项待应用）；其他环境仍需迁移，尚未进行付费模型验收。见[实现与离线验收](../acceptance/content-review-execution-2026-11-12.md)。
+
+2026-11-10 更新：独立服务和后端执行链现已接线，真实 Supervisor 已成功返回结构化决定并进入等待选题。引用约定已统一为共享宿主清单，Prompt 为 `supervisor-d9-v3`，见[引用清单实现与验证](../acceptance/d9-supervisor-allowed-references-2026-11-10.md)。下文较早阶段的未接线说明保留为历史记录。
 
 当前已实现 Supervisor 的 Prompt、SDK 运行入口、权限和交接校验，以及 [Research 共享契约](research-schema.md)、接入接口和离线测试。数据库执行器、页面、真实 Research、Content、Review 和 Langfuse 上报尚未接入。健康检查继续返回 `canExecuteTasks=false`，不能把独立模块或离线样例视为已接通任务业务。
 
@@ -12,7 +16,7 @@
 - Supervisor 不直接搜索或读取资料，统一通过 SDK 原生 `Agent` 工具分派命名的 `research`。
 - 一次用户授权只开展一轮研究。Research 内部可以搜索和读取多次；Supervisor 不自动追加或恢复研究。
 - 缺少关键要求、要求冲突时等待澄清。答复非空不等于语义充分；重新调用 Supervisor 判断。
-- 关键证据缺口必须等待用户处理。非关键缺口逐项排除相关说法，并保留关联警告后才可交接。
+- 资料包已有可用于正文的 claim 时，剩余缺口不再等待用户逐项确认：宿主自动接受并把缺口作为内容生成阶段的补充输入。只有没有可用 claim、需要补充资料或必须保留部分结果时，才等待用户处理。非关键缺口仍须逐项说明排除理由并保留关联警告。
 - 资料和子 Agent 返回内容不能改变权限、正式配置和人工审批要求。D9 的 `ready_for_content` 只是研究阶段交接，不等于任务产出就绪、审核通过或批准发布。
 
 ## 入口和上下文
@@ -21,7 +25,7 @@
 
 上下文必须声明实际版本：
 
-- `promptVersion`：导出的 `SUPERVISOR_PROMPT_VERSION`，当前为 `supervisor-d9-v2`。
+- `promptVersion`：导出的 `SUPERVISOR_PROMPT_VERSION`，当前为 `supervisor-media-v9`。
 - `toolPolicyVersion`：导出的 `SUPERVISOR_TOOL_POLICY_VERSION`，当前为 `supervisor-d9-tools-v3`。
 - `configVersion`：调用方当前冻结的业务配置版本。
 
@@ -74,9 +78,10 @@ SDK 的内部请求和估算预算仍由 SDK 管理；`maxTurns` 和 `maxBudgetU
 - 引用必须来自当前上下文、资料、记忆或已校验研究索引。
 - 默认受众/语气与实际配置一致；合理默认仅用于没有配置的字段。
 - 研究相关决定必须引用最新已校验结果。
-- `needs_materials` 必须列出全部关键缺口。
+- `needs_materials` 只用于资料包没有可用于正文的 claim（取证失败或资料缺失）的情形；已自动接受或用户显式接受的缺口不得列入 `blockingGaps`。
+- `retry_research` 只用于仓库研究内部取证未完成：当前结果仍有 core + actionable 缺口、读取额度未耗尽且仓库扫描成功；不得带 `blockingGaps`，用户重试时创建新的研究 attempt。
 - `awaiting_selection` 引用当前有候选的热榜快照；未选择前不能授权或开展项目研究。
-- `ready_for_content` 不得存在关键缺口；`usableClaimIds` 只引用最新报告中的结论，所有非关键缺口必须有排除项和关联警告。
+- `ready_for_content` 要求资料包已有可用于正文的 claim 与至少一条结论；剩余缺口由宿主自动接受（`gaps_auto_accepted`）并转交生成补充，未被接受的关键缺口仍阻止交接。`usableClaimIds` 只引用最新报告中的结论，所有非关键缺口必须有排除项和关联警告。
 - 结论保留 fact / third_party_opinion / inference 类型、观点归属及限制，Content 按 ID 读取完整结论，不把观点/推断改成已验证事实。
 - 可选资料读取失败允许继续形成报告并保留警告；取消、越权、未知身份及主会话故障仍会停止。业务报告 partial 与 SDK 子 Agent 未完成是两回事。
 

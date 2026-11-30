@@ -1,10 +1,12 @@
 # GitHub 热榜 API 请求适配
 
-将用户提供的 axios JavaScript 示例适配为项目 TypeScript 模块，使用 Node 原生 `fetch`，不增加 axios 依赖。
+将用户提供的 axios JavaScript 示例适配为项目 TypeScript 模块，使用 Node 原生网络能力（默认 fetch，显式代理使用独立 HTTPS Agent），不增加 axios 依赖。
 
 ## 配置与调用
 
 在本地 `.env` 或服务端环境中设置 `XXAPI_ACCESS_KEY`。模块不主动读取 `.env`，沿用调用方加载环境的方式；不要将密钥放入前端变量、Agent 提示词或提交到仓库。
+
+配置 `AGENT_EGRESS_PROXY` 时，XXAPI 使用独立的 Node HTTPS Agent 将固定端点请求通过该 HTTP(S) 代理发出，覆盖这一次请求的冲突 NO_PROXY，不依赖进程启动时的全局 fetch 代理，也不修改父进程环境或其他请求。Bearer 只发给固定 HTTPS 端点，不出现在代理 CONNECT 头中；不跟随重定向、不自动重试，取消与超时会清理连接。未配置显式代理时保留原生 fetch，离线注入的 fetch 始终优先。
 
 ```ts
 import { fetchGithubHot, GithubHotError } from './integrations/xxapi/github-hot.js';

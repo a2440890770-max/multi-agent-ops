@@ -939,7 +939,7 @@ test.describe('隔离数据库上的真实创建与详情闭环', () => {
   });
   const registrationBody = {
     expectedVersion: 0,
-    displayName: '验收微博账号',
+    displayName: '验收抖音账号',
     platformAccountId: '1234567890',
     manualPublishEnabled: true,
     manualAuthorizationConfirmed: true,
@@ -961,11 +961,11 @@ test.describe('隔离数据库上的真实创建与详情闭环', () => {
   async function registrationForm(page: Page) {
     await page.goto('/settings');
     await page.getByRole('button', { name: '目标账号与授权', exact: true }).click();
-    await expect(page.getByLabel('微博昵称', { exact: true })).toBeEditable();
-    await page.getByLabel('微博昵称', { exact: true }).fill(registrationBody.displayName);
+    await expect(page.getByLabel('抖音昵称', { exact: true })).toBeEditable();
+    await page.getByLabel('抖音昵称', { exact: true }).fill(registrationBody.displayName);
     await page
-      .getByLabel('微博主页链接或 UID', { exact: true })
-      .fill('https://weibo.com/u/1234567890');
+      .getByLabel('抖音主页链接或账号ID', { exact: true })
+      .fill('https://www.douyin.com/user/1234567890');
     await page.getByLabel('启用人工操作资格', { exact: true }).check();
     await page.getByLabel('我确认团队指定人员有权登录该账号并手动发布', { exact: true }).check();
     await page.getByLabel('登记或变更原因', { exact: true }).fill(registrationBody.reason);
@@ -979,15 +979,17 @@ test.describe('隔离数据库上的真实创建与详情闭环', () => {
     const placeholder = (await task(page, id)).account!;
     await registrationForm(page);
     await page.getByRole('button', { name: '保存目标账号登记', exact: true }).click();
-    await expect(page.getByText('已登记：验收微博账号', { exact: true })).toBeVisible();
+    await expect(page.getByText('已登记：验收抖音账号', { exact: true })).toBeVisible();
     await page.screenshot({
       path: test.info().outputPath('account-registration.png'),
       fullPage: true,
     });
     await page.reload();
     await page.getByRole('button', { name: '目标账号与授权', exact: true }).click();
-    await expect(page.getByLabel('微博昵称', { exact: true })).toHaveValue('验收微博账号');
-    await expect(page.getByLabel('微博主页链接或 UID', { exact: true })).toHaveValue('1234567890');
+    await expect(page.getByLabel('抖音昵称', { exact: true })).toHaveValue('验收抖音账号');
+    await expect(page.getByLabel('抖音主页链接或账号ID', { exact: true })).toHaveValue(
+      '1234567890',
+    );
     const registration = (await api(page, 'GET', '/api/v1/account-registration')).json().data;
     expect(registration.account.id).toBe(placeholder.id);
     expect(registration.account.authorizationStatus).toBe('unconfigured');
@@ -1010,9 +1012,9 @@ test.describe('隔离数据库上的真实创建与详情闭环', () => {
     await expect(page.getByLabel('已批准文案（核对预览）', { exact: true })).toHaveValue(
       before.currentContent!.body,
     );
-    await expect(page.getByRole('link', { name: '查看目标微博主页', exact: true })).toHaveAttribute(
+    await expect(page.getByRole('link', { name: '查看目标抖音主页', exact: true })).toHaveAttribute(
       'href',
-      'https://weibo.com/u/1234567890',
+      'https://www.douyin.com/user/1234567890',
     );
     await page.screenshot({ path: test.info().outputPath('manual-entry.png'), fullPage: true });
     expect(await task(page, id)).toEqual(before);
@@ -1069,7 +1071,7 @@ test.describe('隔离数据库上的真实创建与详情闭环', () => {
     expect(registration.body).not.toContain('credential_ref');
   });
 
-  test('人工发布入口重新核对资格；UID更换或资格停用使旧批准失效，需重新审核批准', async ({
+  test('人工发布入口重新核对资格；账号标识更换或资格停用使旧批准失效，需重新审核批准', async ({
     page,
   }) => {
     await client.query("UPDATE members SET role='admin' WHERE id=$1", [memberId]);
@@ -1281,7 +1283,7 @@ test.describe('隔离数据库上的真实创建与详情闭环', () => {
     await expect(page.getByLabel('冻结文案', { exact: true })).not.toBeEditable();
     await page.getByRole('button', { name: '复制冻结文案', exact: true }).click();
     await expect(
-      page.getByText('已复制冻结文案，保留原始空格和换行。请在微博粘贴后再次核对内容。', {
+      page.getByText('已复制冻结文案，保留原始空格和换行。请在抖音粘贴后再次核对内容。', {
         exact: true,
       }),
     ).toBeVisible();
@@ -1301,7 +1303,7 @@ test.describe('隔离数据库上的真实创建与详情闭环', () => {
     await expect(guide).toContainText('若内容与批准版不一致');
     await expect(page.getByRole('link', { name: '查看交接账号主页', exact: true })).toHaveAttribute(
       'href',
-      'https://weibo.com/u/1234567890',
+      'https://www.douyin.com/user/1234567890',
     );
     expect(await task(page, id)).toEqual(frozen);
     expect(await handoffCounts()).toEqual({ operations: 1, dispatches: 1, audits: 1 });
@@ -1319,7 +1321,7 @@ test.describe('隔离数据库上的真实创建与详情闭环', () => {
     await page.reload();
     await expect(page.getByRole('heading', { name: '人工发布指引', exact: true })).toBeVisible();
     await expect(
-      page.getByText('已复制冻结文案，保留原始空格和换行。请在微博粘贴后再次核对内容。', {
+      page.getByText('已复制冻结文案，保留原始空格和换行。请在抖音粘贴后再次核对内容。', {
         exact: true,
       }),
     ).toHaveCount(0);
@@ -1353,7 +1355,7 @@ test.describe('隔离数据库上的真实创建与详情闭环', () => {
     await page.getByRole('button', { name: '复制冻结文案', exact: true }).click();
     await expect(page.getByRole('alert')).toContainText('自动复制失败');
     await expect(
-      page.getByText('已复制冻结文案，保留原始空格和换行。请在微博粘贴后再次核对内容。', {
+      page.getByText('已复制冻结文案，保留原始空格和换行。请在抖音粘贴后再次核对内容。', {
         exact: true,
       }),
     ).toHaveCount(0);
@@ -1620,9 +1622,9 @@ test.describe('隔离数据库上的真实创建与详情闭环', () => {
       accountId: op.accountId,
       conclusion: 'published',
       evidenceIds: [],
-      note: '人工打开微博逐字核对，账号正文一致。',
-      url: 'https://weibo.com/1234567890/TestPost1',
-      observedAccountUid: '1234567890',
+      note: '人工打开抖音逐字核对，账号正文一致。',
+      url: 'https://www.douyin.com/video/TestPost1',
+      observedAccountId: '1234567890',
       observedBody: op.snapshot.content.body,
       manualConfirmed: true,
     };
@@ -1642,12 +1644,12 @@ test.describe('隔离数据库上的真实创建与详情闭环', () => {
     const { id, op, resultBody } = await activeHandoff(page);
     await page.goto('/tasks/' + id);
     await page
-      .getByLabel('微博单条链接', { exact: true })
+      .getByLabel('抖音单条链接', { exact: true })
       .fill(resultBody.url + '?from=synthetic#fragment');
-    await page.getByLabel('实际发布账号 UID', { exact: true }).fill(resultBody.observedAccountUid);
+    await page.getByLabel('实际发布账号标识', { exact: true }).fill(resultBody.observedAccountId);
     await page.getByLabel('实际发布正文', { exact: true }).fill(resultBody.observedBody);
     await page.getByLabel('核对说明或未发布原因', { exact: true }).fill(resultBody.note);
-    await page.getByLabel('我已打开该条微博，核对实际账号和完整正文', { exact: true }).check();
+    await page.getByLabel('我已打开该条抖音，核对实际账号和完整正文', { exact: true }).check();
     await page.setViewportSize({ width: 390, height: 844 });
     await expect
       .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
@@ -1679,7 +1681,7 @@ test.describe('隔离数据库上的真实创建与详情闭环', () => {
       observedBody: op.snapshot.content.body,
       observedContentHash: op.contentHash,
       mismatchNote: null,
-      observedAccountUid: '1234567890',
+      observedAccountId: '1234567890',
       resultingStatus: 'published',
     });
     expect(d.currentPublication!.dispatches[0]).toMatchObject({
@@ -1709,7 +1711,7 @@ test.describe('隔离数据库上的真实创建与详情闭环', () => {
     const { id, op, resultBody, resultPath } = await activeHandoff(page);
     const bad = {
       ...resultBody,
-      observedAccountUid: '1234567891',
+      observedAccountId: '1234567891',
       observedBody: resultBody.observedBody + '多出的文字',
       note: '真实观察到账号正文差异',
     };
@@ -1721,7 +1723,7 @@ test.describe('隔离数据库上的真实创建与详情闭环', () => {
     expect(d.task.publishedOperationId).toBeNull();
     expect(d.task.lifecycle).toBe('open');
     expect(d.currentPublication!.verifications[0]!.mismatchNote).toContain(
-      '实际发布账号 UID 与冻结账号不一致',
+      '实际抖音账号标识与冻结账号不一致',
     );
     expect(d.currentPublication!.verifications[0]!.mismatchNote).toContain(
       '实际正文与批准原文不一致',
@@ -1734,7 +1736,7 @@ test.describe('隔离数据库上的真实创建与详情闭环', () => {
     r = await api(page, 'POST', resultPath + '/verifications', {
       ...resultBody,
       expectedRevision: d.task.revision,
-      note: '已打开正确微博重新核对，确认一致',
+      note: '已打开正确抖音重新核对，确认一致',
     });
     expect(r.statusCode, r.body).toBe(202);
     d = await task(page, id);
@@ -1744,7 +1746,7 @@ test.describe('隔离数据库上的真实创建与详情闭环', () => {
       ...bad,
       expectedRevision: d.task.revision,
       note: '补充另一条不一致的证据',
-      url: 'https://weibo.com/1234567891/OtherPost2',
+      url: 'https://www.douyin.com/video/OtherPost2',
     });
     expect(r.statusCode, r.body).toBe(202);
     d = await task(page, id);
@@ -1840,10 +1842,10 @@ test.describe('隔离数据库上的真实创建与详情闭环', () => {
   }) => {
     const { id, op, resultBody, resultPath } = await activeHandoff(page);
     for (const url of [
-      'https://weibo.com/u/1234567890',
+      'https://www.douyin.com/user/1234567890',
       'https://evil.example/1234567890/TestPost1',
-      'http://weibo.com/1234567890/TestPost1',
-      'https://weibo.com/1234567890',
+      'http://douyin.com/1234567890/TestPost1',
+      'https://douyin.com/1234567890',
     ]) {
       const r = await api(page, 'POST', resultPath + '/backfills', { ...resultBody, url });
       expect(r.statusCode, r.body).toBe(422);
@@ -1999,11 +2001,11 @@ test.describe('隔离数据库上的真实创建与详情闭环', () => {
       expect(response.status()).toBe(202);
       return route.abort('failed');
     });
-    await page.getByLabel('微博单条链接', { exact: true }).fill(resultBody.url);
-    await page.getByLabel('实际发布账号 UID', { exact: true }).fill(resultBody.observedAccountUid);
+    await page.getByLabel('抖音单条链接', { exact: true }).fill(resultBody.url);
+    await page.getByLabel('实际发布账号标识', { exact: true }).fill(resultBody.observedAccountId);
     await page.getByLabel('实际发布正文', { exact: true }).fill(resultBody.observedBody);
     await page.getByLabel('核对说明或未发布原因', { exact: true }).fill(resultBody.note);
-    await page.getByLabel('我已打开该条微博，核对实际账号和完整正文', { exact: true }).check();
+    await page.getByLabel('我已打开该条抖音，核对实际账号和完整正文', { exact: true }).check();
     await page.getByRole('button', { name: '提交结果回填', exact: true }).click();
     await expect(page.getByRole('button', { name: '查询回填结果', exact: true })).toBeEnabled();
     await page.reload();

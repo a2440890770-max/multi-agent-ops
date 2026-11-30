@@ -4,10 +4,25 @@ import type { ResponseModels } from './responses.js';
 import { responseSchemas } from './generated/response-schemas.js';
 import { z } from 'zod';
 import {
+  PublicationOrderSchema,
+  PublicationPreviewSchema,
+  BrowserPublishSchema,
+  BrowserPublicationCommandSchema,
+} from './browser-publication.js';
+import { MemoryManagementSearchSchema } from './schemas/memory-query.js';
+import {
   SelectProjectAndAuthorizeResearchSchema,
   RetryResearchAndAuthorizeSchema,
   SubmitMaterialsAndAuthorizeResearchSchema,
+  AcceptResearchGapsSchema,
 } from './schemas/research-commands.js';
+import {
+  CreateMemoryPreferenceSchema,
+  SaveMemoryCandidateSchema,
+  ConfirmMemoryCandidateSchema,
+  SetMemoryAvailabilitySchema,
+  DeleteMemorySchema,
+} from './schemas/memory-write.js';
 
 // Use the same Zod structures at the HTTP boundary and inside the transaction service.
 // JSON Schema cannot express cross-record checks; the service also parses with Zod.
@@ -138,7 +153,7 @@ const verification = input(
     url: { ...text(2048), format: 'uri' },
     observedContentHash: { type: 'string', pattern: '^[a-f0-9]{64}$' },
     evidenceIds: list(id),
-    observedAccountUid: { ...text(20), pattern: '^[1-9][0-9]{0,19}$' },
+    observedAccountId: { ...text(128), pattern: '^[A-Za-z0-9_-]{1,128}$' },
     observedBody: text(20000, 0),
     manualConfirmed: bool,
     note: reason,
@@ -157,6 +172,67 @@ const verification = input(
 
 /** Live manual editorial and mock execution routes coexist with explicitly marked contract-only routes. */
 export const endpoints: readonly Endpoint[] = [
+  ...(
+    [
+      [
+        'getBrowserPublication',
+        'GET',
+        '/tasks/:taskId/browser-publication',
+        '读取图文发布准备和进度',
+        null,
+      ],
+      [
+        'uploadPublicationAsset',
+        'POST',
+        '/tasks/:taskId/publication-assets',
+        '上传原始成品图片（multipart：metadata JSON 与 file）',
+        null,
+      ],
+      [
+        'orderPublicationAssets',
+        'PUT',
+        '/tasks/:taskId/publication-assets/order',
+        '排序或移除成品图片',
+        PublicationOrderSchema,
+      ],
+      [
+        'confirmPublicationPreview',
+        'POST',
+        '/tasks/:taskId/publication-preview-confirmations',
+        '确认并冻结完整发布预览',
+        PublicationPreviewSchema,
+      ],
+      [
+        'createBrowserPublication',
+        'POST',
+        '/tasks/:taskId/browser-publications',
+        '显式授权并排队浏览器发布',
+        BrowserPublishSchema,
+      ],
+      [
+        'commandBrowserPublication',
+        'POST',
+        '/tasks/:taskId/browser-publication/commands',
+        '继续、核实、取消或显式重试原发送',
+        BrowserPublicationCommandSchema,
+      ],
+    ] as const
+  ).map(([operationId, method, path, summary, schema]) =>
+    endpoint({
+      operationId,
+      method,
+      path,
+      summary,
+      response: 'BrowserPublication',
+      success: method === 'GET' ? 200 : 202,
+      ...(schema ? { body: researchBody(schema) } : {}),
+      conditions:
+        '同团队管理员或运营；写入要求 Origin、CSRF、幂等键及当前任务版本。发布须有效批准、有序成品图、有效预览及独立授权。',
+      transitions: ['预览确认不发布；点击发布后后台执行；提交标记后只核实、不自动重发。'],
+      audit: 'browser_publication.command',
+      ac: ['AC-14', 'AC-21', 'AC-22'],
+    }),
+  ),
   endpoint({
     operationId: 'login',
     method: 'POST',
@@ -253,11 +329,70 @@ export const endpoints: readonly Endpoint[] = [
     audit: 'account.authorization_requested',
     ac: ['AC-08', 'AC-14'],
   }),
+  ...(
+    [
+      [
+        'getBrowserSession',
+        'GET',
+        '/accounts/:accountId/browser-session',
+        '读取本机发布浏览器状态',
+      ],
+      [
+        'openBrowserSession',
+        'POST',
+        '/accounts/:accountId/browser-session/open',
+        '打开专用发布浏览器',
+      ],
+      [
+        'closeBrowserSession',
+        'POST',
+        '/accounts/:accountId/browser-session/close',
+        '关闭专用发布浏览器',
+      ],
+      [
+        'checkBrowserSession',
+        'POST',
+        '/accounts/:accountId/browser-session/check',
+        '检查当前浏览器登录状态',
+      ],
+    ] as const
+  ).map(([operationId, method, path, summary]) =>
+    endpoint({
+      operationId,
+      method,
+      path,
+      summary,
+      response: 'BrowserSession',
+      success: method === 'GET' ? 200 : 202,
+      ...(method === 'POST'
+        ? {
+            body: input({
+              expectedRegistrationVersion: integer,
+              expectedSessionId: {
+                type: ['string', 'null'],
+                minLength: 36,
+                maxLength: 36,
+                pattern: '^[a-f0-9-]{36}$',
+              },
+            }),
+          }
+        : {}),
+      conditions:
+        '同团队已登记抖音账号；管理员及运营可操作既有账号会话，不能变更登记。写入校验账号登记版本、会话ID、Origin/CSRF及动作幂等。打开/关闭不允许与未决发布并行；检查只读页面，仅确认是否登录，不提取或比较账号ID，无法可靠判断时保持待确认。运行状态不代表发布授权。',
+      transitions: [],
+      audit: method === 'GET' ? '访问日志' : `browser_session.${operationId}`,
+      repetition:
+        method === 'GET'
+          ? '只读当前进程状态；重启后不沿用历史核验结论。'
+          : '同键同请求不再次执行，重放已保存响应；动作处理中返回接受时状态；随后GET读取当前状态。同键不同请求409。',
+      ac: ['AC-08', 'AC-14'],
+    }),
+  ),
   endpoint({
     operationId: 'getAccountRegistration',
     method: 'GET',
     path: '/account-registration',
-    summary: '读取团队目标微博账号登记',
+    summary: '读取团队目标抖音账号登记',
     response: 'AccountRegistration',
     conditions: '同团队；无账号时 account=null；仅返回公开账号标识及人工操作资格，不返回凭据。',
     transitions: [],
@@ -269,11 +404,11 @@ export const endpoints: readonly Endpoint[] = [
     method: 'PUT',
     path: '/account-registration',
     roles: admins,
-    summary: '登记目标微博账号与人工操作资格',
+    summary: '登记抖音账号与人工操作资格',
     body: input({
       expectedVersion: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
       displayName: text(100),
-      platformAccountId: { type: 'string', pattern: '^[1-9][0-9]{0,19}$' },
+      platformAccountId: { type: 'string', pattern: '^[A-Za-z0-9_-]{1,128}$' },
       manualPublishEnabled: bool,
       manualAuthorizationConfirmed: bool,
       reason,
@@ -333,6 +468,8 @@ export const endpoints: readonly Endpoint[] = [
           'awaiting_clarification',
           'awaiting_selection',
           'awaiting_materials',
+          'awaiting_analysis',
+          'awaiting_research_retry',
           'awaiting_content',
           'queued',
           'running',
@@ -433,7 +570,7 @@ export const endpoints: readonly Endpoint[] = [
     operationId: 'retryTask',
     method: 'POST',
     path: '/tasks/:taskId/attempt-retries',
-    summary: '重新执行或显式重启已终止任务',
+    summary: '从失败阶段继续或重新执行',
     body: input(
       {
         ...revision,
@@ -446,9 +583,9 @@ export const endpoints: readonly Endpoint[] = [
     ),
     response: 'TaskDetail',
     conditions:
-      'restartTerminated 必须 false；previousAttemptId 匹配当前已结束尝试，无工作槽；按当前执行器模式新增 attemptNo 并保留旧历史和任务累计预算。agent 模式拒绝 simulationScenario，从头获取榜单和判断任务；已有选题的研究续接留待下一阶段，当前显式阻断。',
+      'restartTerminated 必须 false；previousAttemptId 匹配当前已结束尝试，无工作槽。agent 模式拒绝 simulationScenario；内容生成或审核失败时，复用已校验的资料和已保存的稿件，在原尝试追加重试步骤，保留历史及累计预算。尚未形成研究交接的已选题任务使用独立的研究授权入口。其余任务创建新尝试。',
     transitions: ['E13', 'A05'],
-    audit: 'attempt.retried / task.reopened',
+    audit: 'attempt.editorial_resumed / attempt.retried',
     ac: ['AC-03', 'AC-05', 'AC-07'],
   }),
   endpoint({
@@ -468,7 +605,7 @@ export const endpoints: readonly Endpoint[] = [
     operationId: 'listResearchResults',
     method: 'GET',
     path: '/tasks/:taskId/research-results',
-    summary: '查看研究报告版本历史',
+    summary: '查看正文资料版本历史',
     query: object({ ...page, attemptId: id }, []),
     response: 'ResearchResults',
     conditions:
@@ -481,10 +618,10 @@ export const endpoints: readonly Endpoint[] = [
     operationId: 'getResearchResult',
     method: 'GET',
     path: '/tasks/:taskId/research-results/:resultId',
-    summary: '读取完整研究报告及证据',
+    summary: '读取完整正文资料及证据',
     response: 'ResearchResult',
     conditions:
-      '同团队及同任务；返回校验后完整报告、来源、实际材料和本轮工具记录，不返回租约或服务凭据。',
+      '同团队及同任务；返回校验后完整正文、来源、实际材料和本轮工具记录，不返回租约或服务凭据。',
     transitions: [],
     audit: '访问日志',
     ac: ['D9-REPORT-EVIDENCE'],
@@ -521,10 +658,23 @@ export const endpoints: readonly Endpoint[] = [
     body: researchBody(SubmitMaterialsAndAuthorizeResearchSchema),
     response: 'ResearchCommand',
     conditions:
-      '当前真实 attempt 为 awaiting_materials/awaiting_content，无租约/取消/其他工作/待用授权/发布锁。基版必须为当前 attempt 最新完整报告，只选该报告已有问题及关联缺口。允许零资料；新资料/确认、提交批次、supplement 授权及排队同事务。官网范围仅本轮生效，一手确认由宿主绑定文本版本；不抓取链接。Research 未就绪返回 503，无业务写入。',
+      '当前真实 attempt 为 awaiting_materials/awaiting_analysis/awaiting_content，无租约/取消/其他工作/待用授权/发布锁。基版必须为当前 attempt 最新正文资料包，只选该报告关联的问题。允许零资料；分析重试保持原资料范围并复用有效分片。新资料/确认、提交批次、supplement 授权及排队同事务。官网范围仅本轮生效，一手确认由宿主绑定文本版本；不抓取链接。Research 未就绪返回 503，无业务写入。',
     transitions: [],
     audit: 'research.materials_submitted_and_authorized',
     ac: ['D9-TX-03', 'D9-TX-06', 'D9-TX-14', 'D9-TX-15'],
+  }),
+  endpoint({
+    operationId: 'acceptResearchGapsAndContinue',
+    method: 'POST',
+    path: '/tasks/:taskId/research-gap-acceptances',
+    summary: '接受剩余研究缺口并继续正文交接',
+    body: researchBody(AcceptResearchGapsSchema),
+    response: 'TaskDetail',
+    conditions:
+      '管理员或运营；当前真实 attempt 为 awaiting_materials 且无租约/取消/发布锁，resultId 必须是最新正文资料包，gapIds 必须属于该资料包。记录的已接受缺口会让 Supervisor 重新判断时不再以这些缺口阻断，重新排队与 revision、审计同事务；不放宽报告校验，也不修改历史资料包。',
+    transitions: [],
+    audit: 'research.gaps_accepted_and_continued',
+    ac: ['D9-TX-16'],
   }),
   endpoint({
     operationId: 'terminateTask',
@@ -604,7 +754,7 @@ export const endpoints: readonly Endpoint[] = [
     }),
     response: 'SaveContent',
     success: 201,
-    conditions: `${taskRules}同时比较当前版本 ID（首次为 null）；正文非全空，不 trim 或归一化实际发送正文；格式问题允许保存，但阻断审核/批准/发布。`,
+    conditions: `${taskRules}同时比较当前版本 ID（首次为 null）；仅纯文案版本可经本入口编辑，图文策划包含标题与研究引用；正文非全空，不 trim 或归一化实际发送正文；格式问题允许保存，但阻断审核/批准/发布。`,
     transitions: ['C02', 'C03', 'A05'],
     audit: 'content.saved / approval.invalidated',
     ac: ['AC-04', 'AC-05'],
@@ -616,7 +766,7 @@ export const endpoints: readonly Endpoint[] = [
     summary: '手动提交当前版本审核',
     body: input({ ...version, subjectiveNote: text(2000, 0) }, Object.keys(version)),
     response: 'Review',
-    conditions: `${taskRules}当前人工版；同步检查字符数、纯文案与当前禁止词，可附加 subjectiveNote 记录人工主观意见；冻结版本与配置，只审核不重写、不调用 Agent；同键同请求重放原结果。`,
+    conditions: `${taskRules}纯文案人工版同步检查字符数、格式与禁止词；曾审核通过并批准、因账号/配置变更失效且未改动的完整策划，可按当前账号复核策划文案的禁止词，不套用280字符限制、不重建策划；原模型审核及批准历史保留，不能跳过未通过的Review。可附加subjectiveNote；只复核不批准、不调用Agent；同键同请求重放原结果。`,
     transitions: ['C04', 'C10'],
     audit: 'review.submitted',
     ac: ['AC-03', 'AC-04', 'AC-05'],
@@ -752,7 +902,7 @@ export const endpoints: readonly Endpoint[] = [
     body: verification,
     response: 'Publication',
     conditions:
-      'awaiting_manual；dispatchId、账号及版本须绑定原交接；published 须提供实际账号 UID、实际正文、微博单条链接，服务端计算摘要并核对链接账号，manualConfirmed=true 才能成功。差异或未确认进入待核实；not_published 须原因、manualConfirmed=true 和 previousDispatchFenced=true；人工填写的观察资料作为证据保存，evidenceIds 可为空。',
+      'awaiting_manual；dispatchId、账号及版本须绑定原交接；published 须提供实际抖音账号标识、实际正文和抖音单条作品链接；服务端计算摘要并核对账号标识，manualConfirmed=true 才能成功。差异或未确认进入待核实；not_published 须原因、manualConfirmed=true 和 previousDispatchFenced=true；人工填写的观察资料作为证据保存，evidenceIds 可为空。',
     transitions: ['P06', 'P07', 'P08', 'P14'],
     audit: 'publication.backfilled',
     ac: ['AC-01', 'AC-06', 'AC-07'],
@@ -765,7 +915,7 @@ export const endpoints: readonly Endpoint[] = [
     body: verification,
     response: 'Publication',
     conditions:
-      'verification_required，或已发布后补充证据；证据归属原发送。实际账号、原文和链接匹配且 manualConfirmed=true 才能确认成功；not_published 须明确原因及 manualConfirmed=true、previousDispatchFenced=true；unknown/差异继续锁定。已发布后矛盾证据只追加、不撤销成功事实。method 由服务端记为 manual；不访问微博自动核实。',
+      'verification_required，或已发布后补充证据；证据归属原发送。实际账号、原文和链接匹配且 manualConfirmed=true 才能确认成功；not_published 须明确原因及 manualConfirmed=true、previousDispatchFenced=true；unknown/差异继续锁定。已发布后矛盾证据只追加、不撤销成功事实。method 由服务端记为 manual；不访问抖音自动核实。',
     transitions: ['P09', 'P10', 'P11', 'P14'],
     audit: 'publication.verified',
     ac: ['AC-06', 'AC-07', 'AC-11', 'AC-14'],
@@ -783,15 +933,124 @@ export const endpoints: readonly Endpoint[] = [
     ac: ['AC-06', 'AC-07', 'AC-14'],
   }),
   endpoint({
+    operationId: 'getPreferenceSuggestions',
+    method: 'GET',
+    path: '/tasks/:taskId/preference-suggestions',
+    summary: '读取自动整理的账号偏好建议及来源原文',
+    response: 'PreferenceSuggestions',
+    conditions:
+      '同团队；创建任务和提交澄清答复后后台自动整理，未确认建议不属于正式记忆；读取不触发模型调用。',
+    transitions: [],
+    audit: '访问日志',
+    ac: ['AC-09'],
+  }),
+  endpoint({
+    operationId: 'checkMemoryIndexes',
+    method: 'POST',
+    path: '/memories/index-checks',
+    summary: '手动核对并恢复账号记忆索引',
+    body: input({ accountId: id }),
+    response: 'MemoryIndexCheck',
+    success: 202,
+    conditions:
+      '同团队；只入队，不在请求中调用嵌入。后台先完整核对再补写或清理；候选不入队，不恢复已删除正文。已终止的技术任务获得新一轮有界重试，累计次数保留。',
+    transitions: [],
+    audit: 'memory.index_check_requested',
+    ac: ['AC-09'],
+  }),
+  endpoint({
+    operationId: 'createMemoryPreference',
+    method: 'POST',
+    path: '/memories/preferences',
+    summary: '显式保存账号偏好',
+    body: researchBody(CreateMemoryPreferenceSchema),
+    response: 'MemoryMutation',
+    success: 201,
+    conditions:
+      '用户确认 Agent 整理的偏好建议；服务端核对任务和来源快照，正文、原话、角色用途从已验证的整理结果读取，不采信前端自填原话；记忆、版本、审计和同步意图同事务提交。',
+    transitions: [],
+    audit: 'memory.preference_created',
+    ac: ['AC-09'],
+  }),
+  endpoint({
+    operationId: 'saveMemoryCandidate',
+    method: 'POST',
+    path: '/tasks/:taskId/memory-candidates',
+    summary: '显式保存候选经验',
+    body: researchBody(SaveMemoryCandidateSchema),
+    response: 'Memory',
+    success: 201,
+    conditions:
+      '任务、账号、证据和操作者同团队；核对结构化证据版本并保存快照及不确定性；候选仅存业务库，syncStatus=not_required，不创建向量同步任务；四个生产角色均不得召回候选。',
+    transitions: [],
+    audit: 'memory.candidate_saved',
+    ac: ['AC-09', 'AC-12'],
+  }),
+  endpoint({
+    operationId: 'searchMemories',
+    method: 'POST',
+    path: '/memories/search',
+    summary: '人工语义搜索有效已确认经验',
+    body: researchBody(MemoryManagementSearchSchema),
+    response: 'MemorySearch',
+    success: 200,
+    repetition:
+      '只读 POST，不保存查询幂等结果或要求 Idempotency-Key；每次显式请求可能产生嵌入费用，meta.replayed=false。临时检索失败至多自动重试一次。',
+    conditions:
+      '人工管理语义搜索；账号和可选任务须属当前团队且匹配，role/purpose/taskId 仅作适用范围筛选，不授予 Agent 执行权。只返回 active、当前版本已确认且索引摘要复核通过的 confirmed_experience；不接受 types 扩大范围，候选/禁用/删除项排除。显式触发嵌入，最终正文仅来自业务库；no_results/index_not_ready/semantic_unavailable 分开表达。临时失败最多重试一次，查询正文不入审计。',
+    transitions: [],
+    audit: 'memory.semantic_search（不记录查询正文）',
+    ac: ['AC-09', 'AC-10'],
+  }),
+  endpoint({
+    operationId: 'listMemoryVersions',
+    method: 'GET',
+    path: '/memories/:memoryId/versions',
+    summary: '查询记忆版本和确认历史',
+    query: read,
+    response: 'MemoryVersions',
+    conditions: '同团队；按版本倒序；删除后只返回无正文的必要元数据；不得通过历史接口恢复正文。',
+    transitions: [],
+    audit: '访问日志',
+    ac: ['AC-09', 'AC-10'],
+  }),
+  endpoint({
+    operationId: 'getTaskWorkingMemory',
+    method: 'GET',
+    path: '/tasks/:taskId/working-memory',
+    summary: '读取当前任务有效工作记忆',
+    response: 'WorkingMemory',
+    conditions:
+      '只聚合当前任务中有效、已采用的业务状态；不包含其他任务记录、旧授权或未采用输出；不复制长期记忆正文。',
+    transitions: [],
+    audit: 'memory.working_context_read',
+    ac: ['AC-09', 'AC-10'],
+  }),
+  endpoint({
+    operationId: 'getTaskMemoryContext',
+    method: 'GET',
+    path: '/tasks/:taskId/memory-context',
+    summary: '查询执行轮次提供过的记忆及待重跑记录',
+    query: input({ ...page, attemptId: id }, []),
+    response: 'TaskMemoryContext',
+    conditions:
+      '同团队；默认当前轮，可指定同任务历史轮。按时间及 ID 稳定分页，返回记忆版本/模型调用/交付标识、提供和撤销时间，不返回记忆正文或执行凭据。pending_runtime 表示已拦截并持久记录待重跑，尚未执行，不代表自动重跑成功。',
+    transitions: [],
+    audit: '访问日志',
+    ac: ['AC-09', 'AC-10'],
+  }),
+  endpoint({
     operationId: 'listMemories',
+
     method: 'GET',
     path: '/memories',
-    summary: '按类型、用途、状态查询记忆',
+    summary: '人工管理列表与文字查找',
     query: input(
       {
         ...page,
         accountId: id,
-        purpose: choice('creation', 'reflection', 'experiment', 'management'),
+        purpose: choice('management'),
+        query: text(4000),
         type: choice('account_preference', 'task_fact', 'candidate', 'confirmed_experience'),
         status: choice('active', 'disabled', 'deleted'),
       },
@@ -799,7 +1058,7 @@ export const endpoints: readonly Endpoint[] = [
     ),
     response: 'Memories',
     conditions:
-      '服务端团队隔离；creation 仅 active 非候选且范围适用，冲突用途筛选返回 422；每次按业务库当前版本复核；deleted 仅 management 返回无正文 tombstone。',
+      '仅供人工管理，团队与账号隔离；query 为忽略大小写的字面子串（%/_ 不作通配符），匹配记忆 ID、类型及未删除正文。覆盖候选和禁用项，不调用嵌入；deleted 只匹配保留的 ID/类型元数据，不搜索历史正文或来源副本。筛选及 query 绑定稳定游标。Agent 仍走私有执行权检索入口。',
     transitions: [],
     audit: 'memory.queried（仅记录用途/引用）',
     ac: ['AC-09', 'AC-10'],
@@ -816,29 +1075,15 @@ export const endpoints: readonly Endpoint[] = [
     ac: ['AC-09'],
   }),
   endpoint({
-    operationId: 'editMemory',
-    method: 'PATCH',
-    path: '/memories/:memoryId',
-    summary: '编辑记忆，创建新业务版本',
-    body: input({ expectedVersion: integer, body: text(10000), scope: text(1000), reason }),
-    response: 'MemoryMutation',
-    success: 200,
-    conditions:
-      'active/disabled；版本匹配；不允许直接改 type/确认信息；编辑不改变候选类型或自动创建正式策略；已确认经验范围不得超出已有人工确认范围；旧索引版本不能召回。',
-    transitions: ['M05'],
-    audit: 'memory.edited',
-    ac: ['AC-09'],
-  }),
-  endpoint({
     operationId: 'setMemoryAvailability',
     method: 'POST',
     path: '/memories/:memoryId/availability',
     summary: '明确禁用或启用记忆',
-    body: input({ expectedVersion: integer, status: choice('active', 'disabled'), reason }),
+    body: researchBody(SetMemoryAvailabilitySchema),
     response: 'MemoryMutation',
     success: 200,
     conditions:
-      '未 deleted；匹配版本；立即按新可用性过滤；启用不升级候选；同状态返回原对象不建多余同步。',
+      '正文与范围不可编辑；匹配治理版本，状态变化创建新治理版本，延续原正文确认且不要求重确认；已删除不可启用；候选不进向量库；同状态不建多余版本或同步。',
     transitions: ['M03', 'M04'],
     audit: 'memory.availability_changed',
     ac: ['AC-09'],
@@ -848,7 +1093,7 @@ export const endpoints: readonly Endpoint[] = [
     method: 'DELETE',
     path: '/memories/:memoryId',
     summary: '删除记忆并立即停止召回',
-    body: input({ expectedVersion: integer, confirmed: { type: 'boolean', enum: [true] }, reason }),
+    body: researchBody(DeleteMemorySchema),
     response: 'MemoryMutation',
     success: 200,
     conditions:
@@ -862,11 +1107,11 @@ export const endpoints: readonly Endpoint[] = [
     method: 'POST',
     path: '/memories/:memoryId/confirmations',
     summary: '人工确认候选，创建独立已确认经验',
-    body: input({ expectedVersion: integer, reason, scope: text(1000), evidenceIds: list(id, 1) }),
+    body: researchBody(ConfirmMemoryCandidateSchema),
     response: 'ConfirmedMemory',
     success: 201,
     conditions:
-      '候选 active；证据/范围明确；保留原候选，以(sourceCandidateId,candidateVersion)防重；不自动更改正式配置。',
+      '候选 active；证据/范围明确；首次确认创建独立经验并保留候选；同一不可变候选不因启禁用增版而重复生成经验，范围或证据冲突返回409；不自动更改正式配置。',
     transitions: ['M02'],
     audit: 'memory.confirmed',
     ac: ['AC-09', 'AC-12'],
@@ -906,7 +1151,7 @@ export const endpoints: readonly Endpoint[] = [
       contentVersionId: nullableId,
       attemptId: id,
       evidenceIds: list(id),
-      observedAccountUid: { ...text(20), pattern: '^[1-9][0-9]{0,19}$' },
+      observedAccountId: { ...text(128), pattern: '^[A-Za-z0-9_-]{1,128}$' },
       observedBody: text(20000, 0),
       manualConfirmed: bool,
     }),
@@ -1038,42 +1283,10 @@ export const endpoints: readonly Endpoint[] = [
     path: '/experiments/:experimentId',
     summary: '实验摘要及 Langfuse 链接',
     response: 'Experiment',
-    conditions: '同团队；外链权限由 Langfuse 独立管理；盲评前不暴露分组信息。',
+    conditions: '同团队。Langfuse 独立管理外链访问权限。',
     transitions: [],
     audit: '访问日志',
     ac: ['AC-10', 'AC-11', 'AC-13'],
-  }),
-  endpoint({
-    operationId: 'nextBlindItem',
-    method: 'GET',
-    path: '/experiments/:experimentId/blind-items/next',
-    summary: '读取当前成员未评分的匿名样本',
-    response: 'BlindItem',
-    conditions:
-      '实验有可评样本；按成员固定随机顺序计算下一未评分项，GET 不写分配状态；分组/模型/策略/轨迹隐藏；同一未提交样本重复读取相同。',
-    transitions: [],
-    audit: 'evaluation.item_viewed',
-    ac: ['AC-13'],
-  }),
-  endpoint({
-    operationId: 'submitBlindScore',
-    method: 'POST',
-    path: '/experiments/:experimentId/blind-scores',
-    summary: '提交人工盲评',
-    body: input({
-      itemId: id,
-      expectedVersion: integer,
-      choiceId: id,
-      score: { type: 'integer', minimum: 1, maximum: 5 },
-      reason,
-    }),
-    response: 'BlindScore',
-    success: 201,
-    conditions:
-      '样本归属本成员会话，choice 属于 item；唯一(memberId,itemId)，不能用新请求覆盖旧分；版本冲突 409。',
-    transitions: [],
-    audit: 'evaluation.scored',
-    ac: ['AC-13'],
   }),
 ];
 
@@ -1092,7 +1305,7 @@ export function getOpenApiDocument() {
           required: e.query.required?.includes(name) ?? false,
           schema,
         });
-    if (e.method !== 'GET')
+    if (e.method !== 'GET' && e.operationId !== 'searchMemories')
       parameters.push({
         name: 'Idempotency-Key',
         in: 'header',
@@ -1109,34 +1322,38 @@ export function getOpenApiDocument() {
         description: '取自 /auth/me，与会话绑定。',
       });
     const response = {
-      description: ['login', 'getMe', 'logout'].includes(e.operationId)
-        ? 'D3 认证接口成功响应；需要配置业务数据库和认证密钥。'
-        : e.operationId === 'createTask'
-          ? 'D4 创建任务成功响应；任务、幂等记录及审计同事务保存，不自动执行。'
-          : e.operationId === 'getTask'
-            ? 'D4 详情查询成功响应；同团队只读查询当前持久化状态，replayed=false。'
-            : [
-                  'listContent',
-                  'getContent',
-                  'compareContent',
-                  'saveContent',
-                  'submitReview',
-                  'listReviews',
-                  'getReview',
-                  'decideReview',
-                  'listDecisions',
-                  'approveContent',
-                  'getConfig',
-                  'updateConfig',
-                ].includes(e.operationId)
-              ? '人工编辑审核真实持久化响应；无需 Agent，写入比较资源版本并支持幂等重放。'
+      description: ['listMemories', 'getMemory', 'searchMemories', 'getTaskMemoryContext'].includes(
+        e.operationId,
+      )
+        ? '记忆管理真实业务响应；语义搜索同步返回治理后结果或明确依赖状态，replayed=false。'
+        : ['login', 'getMe', 'logout'].includes(e.operationId)
+          ? 'D3 认证接口成功响应；需要配置业务数据库和认证密钥。'
+          : e.operationId === 'createTask'
+            ? 'D4 创建任务成功响应；任务、幂等记录及审计同事务保存，不自动执行。'
+            : e.operationId === 'getTask'
+              ? 'D4 详情查询成功响应；同团队只读查询当前持久化状态，replayed=false。'
               : [
-                    'selectProjectAndAuthorizeResearch',
-                    'retryResearchAndAuthorize',
-                    'submitMaterialsAndAuthorizeResearch',
+                    'listContent',
+                    'getContent',
+                    'compareContent',
+                    'saveContent',
+                    'submitReview',
+                    'listReviews',
+                    'getReview',
+                    'decideReview',
+                    'listDecisions',
+                    'approveContent',
+                    'getConfig',
+                    'updateConfig',
                   ].includes(e.operationId)
-                ? '原子持久化研究命令的提交时快照；未启用时返回 503，202 不代表研究已开始或完成。'
-                : '业务实现后的成功响应；当前校验授权后返回 501 占位；发布另有失效批准拒绝校验。',
+                ? '人工编辑审核真实持久化响应；无需 Agent，写入比较资源版本并支持幂等重放。'
+                : [
+                      'selectProjectAndAuthorizeResearch',
+                      'retryResearchAndAuthorize',
+                      'submitMaterialsAndAuthorizeResearch',
+                    ].includes(e.operationId)
+                  ? '原子持久化研究命令的提交时快照；未启用时返回 503，202 不代表研究已开始或完成。'
+                  : '业务实现后的成功响应；当前校验授权后返回 501 占位；发布另有失效批准拒绝校验。',
       content: {
         'application/json': {
           schema: {
@@ -1218,7 +1435,7 @@ export function getOpenApiDocument() {
       title: 'Multi-Agent Ops D1 接口契约',
       version: '0.1.0',
       description:
-        '已实现 Session、业务权限、任务创建/查询、模拟执行及真实 Supervisor 热榜/澄清/等待选题流程，以及人工编辑审核和批准。D9 三个研究命令已实现共享契约与原子事务；Research 执行链与报告查询已接线并离线验证；默认关闭，须显式配置并完成迁移后启用，Supervisor 已验证真实结构化输出；Research 供应商链路尚待真实验收。其他未实现业务明确返回 501。',
+        '已实现 Session、业务权限、任务创建/查询、模拟执行及真实 Supervisor 热榜/澄清/等待选题流程，以及人工编辑审核和批准。D9 三个研究命令已实现共享契约与原子事务；Research 执行链、报告查询与最小页面已接线并离线验证；默认关闭，须显式配置并完成迁移后启用，尚未进行真实付费联调。其他未实现业务明确返回 501。',
     },
     paths,
     components: {

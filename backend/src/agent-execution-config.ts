@@ -3,6 +3,10 @@ import {
   SupervisorLimitsSchema,
   ResearchAuthorizationPolicySchema,
   ResearchWebConfigSchema,
+  assembleResearchProcessingSkill,
+  RESEARCH_PROCESSING_SKILL_FILES,
+  researchRolePromptVersion,
+  type ResearchProcessingSkillName,
 } from '@multi-agent-ops/shared';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -12,7 +16,7 @@ import { readExecutionPricing } from './execution-pricing.js';
 export const AgentConfigurationSchema = z.strictObject({
   version: z.literal(1),
   supervisor: SupervisorLimitsSchema,
-  maxSessionTokens: z.int().positive(),
+  maxSessionTokens: z.int().positive().nullable().default(null),
   pricing: z.strictObject({
     version: z.string().min(1),
     inputMicrosCnyPerMillion: z.int().nonnegative(),
@@ -33,10 +37,7 @@ export function readAgentConfiguration(
   env: Record<string, string | undefined>,
 ): AgentConfiguration {
   const pricing = readExecutionPricing(env);
-  if (!pricing || !env.AGENT_SESSION_MAX_BUDGET_USD?.trim())
-    throw new Error(
-      '真实执行需要版本化人民币计价及 AGENT_SESSION_MAX_BUDGET_USD；不内置单价或汇率。',
-    );
+  if (!pricing) throw new Error('真实执行需要版本化人民币计价，用于记录实际费用。');
   if (env.TASK_RESEARCH_ENABLED && !['true', 'false'].includes(env.TASK_RESEARCH_ENABLED))
     throw new Error('TASK_RESEARCH_ENABLED 必须为 true/false。');
   const enabled = env.TASK_RESEARCH_ENABLED === 'true';
@@ -44,33 +45,17 @@ export function readAgentConfiguration(
   if (enabled) {
     if (!env.TASK_WEB_REQUEST_MICROS_CNY?.trim() || !/^\d+$/.test(env.TASK_WEB_REQUEST_MICROS_CNY))
       throw new Error('Research 需要显式版本化网页请求计价。');
-    if (Number(env.AGENT_SESSION_MAX_BUDGET_USD) > 0.1)
-      throw new Error('本批 SDK 单会话预算不得超过 0.10 美元。');
-    const document = readFileSync(
-      new URL('../../agent/skills/github-project-research/SKILL.md', import.meta.url),
-      'utf8',
-    ).replace(/\r\n/g, '\n');
-    const start = document.indexOf('\n---\n', 4);
-    const instructions = document.slice(start + 5).trim();
-    const version = document
-      .slice(0, start)
-      .match(/ {2}version: ['"]?([^'"\n]+)/)?.[1]
-      ?.trim();
-    const requiredSections = instructions
-      .split('\n')
-      .filter((line) => line.startsWith('| `gpr-'))
-      .map((line) => {
-        const columns = line.split('|');
-        return { id: columns[1]!.trim().replaceAll('`', ''), title: columns[2]!.trim() };
-      });
-    if (
-      start < 4 ||
-      !document.startsWith('---\n') ||
-      !document.includes('name: github-project-research')
-    )
-      throw new Error('正式研究 Skill 无法加载。');
     const number = (key: string, fallback: number) =>
       env[key]?.trim() ? Number(env[key]) : fallback;
+    // Source execution uses src assets; built backend and agent use matching dist assets.
+    const roleInstructions = readFileSync(
+      new URL(
+        `../../agent/${new URL(import.meta.url).pathname.endsWith('.ts') ? 'src' : 'dist'}/agents/research/agent.md`,
+        import.meta.url,
+      ),
+      'utf8',
+    ).trim();
+    if (!roleInstructions) throw new Error('Research 角色提示词 agent.md 不能为空。');
     const webConfig = ResearchWebConfigSchema.omit({ root: true }).parse({
       maxSearchCalls: number('RESEARCH_WEB_MAX_SEARCH_CALLS', 12),
       maxFetchCalls: number('RESEARCH_WEB_MAX_FETCH_CALLS', 10),
@@ -82,24 +67,32 @@ export function readAgentConfiguration(
     });
     research = {
       policy: ResearchAuthorizationPolicySchema.parse({
-        promptVersion: 'research-d9-v2',
-        toolPolicyVersion: 'research-web-d9-v1',
+        promptVersion: researchRolePromptVersion(
+          createHash('sha256').update(roleInstructions).digest('hex'),
+        ),
+        toolPolicyVersion: 'research-dsh-v6',
         configVersion: 1,
-        skills: [
-          {
-            name: 'github-project-research',
-            version,
-            requiredSections,
-            contentSha256: createHash('sha256').update(instructions).digest('hex'),
-          },
-        ],
+        repositoryExecutor: 'dsh',
+        skills: (['video-content-extraction'] as ResearchProcessingSkillName[]).map((name) => {
+          const files = Object.fromEntries(
+            RESEARCH_PROCESSING_SKILL_FILES[name].map((path) => [
+              path,
+              readFileSync(new URL(`../../agent/skills/${name}/${path}`, import.meta.url), 'utf8'),
+            ]),
+          );
+          const skill = assembleResearchProcessingSkill(name, files);
+          return {
+            ...skill.metadata,
+            contentSha256: createHash('sha256').update(skill.fingerprintInput).digest('hex'),
+          };
+        }),
         limits: {
           timeoutMs: 900000,
           maxSearchCalls: webConfig.maxSearchCalls,
           maxFetchCalls: webConfig.maxFetchCalls,
-          maxVideoCalls: 0,
+          maxVideoCalls: number('RESEARCH_MAX_VIDEO_CALLS', 10),
           maxOutputAttempts: 3,
-          maxBudgetUsd: Number(env.AGENT_SESSION_MAX_BUDGET_USD),
+          maxBudgetUsd: null,
         },
       }),
       webConfig,
@@ -113,11 +106,11 @@ export function readAgentConfiguration(
     supervisor: {
       timeoutMs: 900_000,
       maxTurns: Number(env.AGENT_MAX_TURNS || 32),
-      maxBudgetUsd: Number(env.AGENT_SESSION_MAX_BUDGET_USD),
+      maxBudgetUsd: null,
       maxOutputTokens: Number(env.AGENT_MAX_OUTPUT_TOKENS || 4096),
       maxOutputAttempts: 3,
     },
-    maxSessionTokens: Number(env.AGENT_SESSION_MAX_TOKENS || 100_000),
+    maxSessionTokens: null,
     ...(research ? { research } : {}),
   });
 }

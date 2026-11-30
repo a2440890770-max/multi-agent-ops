@@ -1,3 +1,9 @@
+import { validateResearchExtractionResult } from './research-extraction-validation.js';
+import {
+  blockingResearchGaps,
+  canRetryResearch,
+  isResearchBudgetPaused,
+} from './research-extraction.js';
 import {
   SupervisorOutputSchema,
   type SupervisorContext,
@@ -5,11 +11,14 @@ import {
   type SupervisorReferenceFailure,
 } from './supervisor.js';
 import { type ResearchAcceptedResult } from './research.js';
+import { gapsForAutomaticContentHandoff, hasResearchContentSource } from './content-handoff.js';
 
 export class SupervisorDecisionError extends Error {
   constructor(
     readonly code: string,
     readonly referenceFailure?: SupervisorReferenceFailure,
+    /** Safe, non-sensitive context for operators debugging a rejected decision. */
+    readonly detail?: Record<string, string | number | boolean | null>,
   ) {
     super(code);
   }
@@ -43,11 +52,7 @@ export function buildAllowedReferences(
         r.id,
         ...r.sources.map((s) => s.id),
         ...r.materials.map((m) => m.id),
-        ...r.report.claims.map((c) => c.id),
-        ...r.report.gaps.map((g) => g.id),
-        ...r.report.evidence.map((e) => e.id),
-        ...r.report.questions.map((q) => q.id),
-        ...r.report.sections.map((s) => s.id),
+        ...r.request.questions.map((q) => q.id),
         ...r.toolAttempts.map((c) => c.id),
       ]),
     ]),
@@ -60,8 +65,12 @@ export function validateSupervisorDecision(
   results: ResearchAcceptedResult[],
 ): SupervisorOutput {
   const parsed = SupervisorOutputSchema.safeParse(value);
-  const check = (condition: unknown, code: string): void => {
-    if (!condition) throw new SupervisorDecisionError(code);
+  const check = (
+    condition: unknown,
+    code: string,
+    detail?: Record<string, string | number | boolean | null>,
+  ): void => {
+    if (!condition) throw new SupervisorDecisionError(code, undefined, detail);
   };
   if (!parsed.success) throw new SupervisorDecisionError('SUPERVISOR_OUTPUT_INVALID');
   const output = parsed.data;
@@ -115,33 +124,69 @@ export function validateSupervisorDecision(
   const current = results.at(-1);
   if (!current || current.id !== output.researchResultId)
     throw new SupervisorDecisionError('SUPERVISOR_RESEARCH_REQUIRED');
-  const core = current.report.gaps.filter((g) => g.severity === 'core');
-  if (output.decision === 'needs_materials') {
-    const gaps = output.blockingGaps.map((g) => g.researchGapId);
+  if (context.sourceMode) {
+    const analyzed = 'extraction' in current ? validateResearchExtractionResult(current) : null;
+    const automaticGaps = analyzed ? gapsForAutomaticContentHandoff(analyzed, context) : [];
     check(
-      new Set(gaps).size === gaps.length &&
-        gaps.length === core.length &&
-        core.every((g) => gaps.includes(g.id)),
-      'SUPERVISOR_GAP_INVALID',
+      [
+        'ready_for_content',
+        'needs_materials',
+        'analysis_failed',
+        'retry_research',
+        'research_paused',
+      ].includes(output.decision),
+      'SUPERVISOR_EXTRACTION_REQUIRED',
+      { decision: output.decision, sourceMode: context.sourceMode },
     );
-    return output;
-  }
-  check(core.length === 0, 'SUPERVISOR_EVIDENCE_INSUFFICIENT');
-  const claims = output.contentBrief.usableClaimIds;
-  check(
-    new Set(claims).size === claims.length &&
-      claims.every((id) => current.report.claims.some((c) => c.id === id)),
-    'SUPERVISOR_CLAIM_INVALID',
-  );
-  const noncritical = current.report.gaps.filter((g) => g.severity === 'noncritical');
-  const excluded = output.contentBrief.exclusions.map((e) => e.researchGapId);
-  check(
-    new Set(excluded).size === excluded.length &&
-      excluded.length === noncritical.length &&
-      noncritical.every(
-        (g) => excluded.includes(g.id) && output.warnings.some((w) => w.relatedRefs.includes(g.id)),
-      ),
-    'SUPERVISOR_EXCLUSION_INVALID',
-  );
+    if (output.decision === 'retry_research') {
+      check(
+        analyzed &&
+          !automaticGaps.length &&
+          canRetryResearch(analyzed.extraction, context.acceptedGapIds),
+        'SUPERVISOR_RESEARCH_RETRY_REQUIRED',
+      );
+    }
+    if (output.decision === 'research_paused') {
+      check(
+        analyzed && !automaticGaps.length && isResearchBudgetPaused(analyzed.extraction),
+        'SUPERVISOR_RESEARCH_BUDGET_NOT_EXHAUSTED',
+      );
+    }
+    if (output.decision === 'needs_materials') {
+      const accepted = new Set([...context.acceptedGapIds, ...automaticGaps.map((gap) => gap.id)]);
+      check(
+        !analyzed || !!automaticGaps.length || !isResearchBudgetPaused(analyzed.extraction),
+        'SUPERVISOR_RESEARCH_PAUSE_REQUIRED',
+      );
+      check(
+        output.blockingGaps.every((gap) => !accepted.has(gap.researchGapId)),
+        'SUPERVISOR_GAP_INVALID',
+      );
+    }
+    if (output.decision === 'analysis_failed')
+      check(
+        current.warnings.some((w) => w.code === 'ANALYSIS_FAILED'),
+        'SUPERVISOR_ANALYSIS_FAILURE_REQUIRED',
+      );
+    if (output.decision === 'ready_for_content') {
+      check(analyzed && hasResearchContentSource(analyzed), 'SUPERVISOR_EVIDENCE_INSUFFICIENT');
+      check(
+        analyzed!.extraction.claims.length > 0 &&
+          (automaticGaps.length > 0 ||
+            blockingResearchGaps(analyzed!.extraction.gaps, context.acceptedGapIds).length === 0),
+        'SUPERVISOR_EVIDENCE_INSUFFICIENT',
+      );
+      check(
+        output.contentBrief.usableClaimIds.every((id) =>
+          analyzed!.extraction.claims.some((c) => c.id === id),
+        ),
+        'SUPERVISOR_CLAIM_INVALID',
+      );
+    }
+  } else
+    check(output.decision === 'ready_for_extraction', 'SUPERVISOR_EXTRACTION_REQUIRED', {
+      decision: output.decision,
+      sourceMode: context.sourceMode ?? null,
+    });
   return output;
 }

@@ -65,7 +65,7 @@ export function Overview() {
         <h1>{PROJECT_NAME}</h1>
         <p className="description">让研究、创作与审核在同一个工作流中协作。</p>
         <div className="scope">
-          <span>微博 · 单账号</span>
+          <span>抖音 · 单账号</span>
           <span>纯文案</span>
           <span>人工批准发布</span>
         </div>

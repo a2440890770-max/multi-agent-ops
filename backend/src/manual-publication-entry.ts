@@ -44,7 +44,8 @@ export function manualEntryReason(input: Input): string | null {
     !account.registrationVersion ||
     !account.platformAccountId
   )
-    return '请联系管理员先登记真实微博账号。';
+    return '请联系管理员先登记真实抖音账号。';
+  if (account.platform !== 'douyin') return '历史微博账号尚未完成抖音账号重新登记。';
   if (!account.manualPublishEnabled) return '目标账号的人工操作资格尚未启用。';
   if (!content || content.id !== task.currentContentVersionId || content.sourceKind !== 'manual')
     return '请先人工编辑并保存当前文案。';

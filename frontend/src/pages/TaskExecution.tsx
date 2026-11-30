@@ -90,8 +90,20 @@ export function useTaskExecution(detail: TaskDetail, onChanged: () => void) {
   const [notice, setNotice] = useState('');
   const active = !!(
     detail.currentAttempt &&
-    ['queued', 'running', 'awaiting_clarification'].includes(detail.currentAttempt.status)
+    [
+      'queued',
+      'running',
+      'awaiting_clarification',
+      'awaiting_selection',
+      'awaiting_materials',
+      'awaiting_analysis',
+      'awaiting_research_retry',
+      'awaiting_content',
+    ].includes(detail.currentAttempt.status)
   );
+  const real = active
+    ? detail.currentAttempt?.executorMode === 'agent'
+    : detail.agentExecution?.executorMode === 'agent';
   const scenario =
     (active ? detail.currentAttempt?.simulationScenario : null) ??
     (pending?.command.kind === 'start' || pending?.command.kind === 'retry'
@@ -144,7 +156,7 @@ export function useTaskExecution(detail: TaskDetail, onChanged: () => void) {
       }
       setNotice(
         action.command.kind === 'stop'
-          ? '本次模拟执行已停止，历史记录已保留。'
+          ? '本次执行已停止，历史记录已保留。'
           : '执行请求已保存，正在读取最新进度。',
       );
       onChanged();
@@ -178,7 +190,7 @@ export function useTaskExecution(detail: TaskDetail, onChanged: () => void) {
     const body = { expectedRevision: detail.task.revision };
     const action: ExecutionCommand =
       kind === 'start'
-        ? { kind, body: { ...body, simulationScenario: requestedScenario } }
+        ? { kind, body: { ...body, ...(!real ? { simulationScenario: requestedScenario } : {}) } }
         : kind === 'retry'
           ? {
               kind,
@@ -186,20 +198,20 @@ export function useTaskExecution(detail: TaskDetail, onChanged: () => void) {
                 ...body,
                 previousAttemptId: detail.task.currentAttemptId,
                 restartTerminated: false,
-                reason: '手动重新执行模拟任务',
-                simulationScenario: requestedScenario,
+                reason: real ? '手动重新执行真实任务' : '手动重新执行模拟任务',
+                ...(!real ? { simulationScenario: requestedScenario } : {}),
               },
             }
           : {
               kind,
               attemptId: detail.task.currentAttemptId!,
-              body: { ...body, reason: '手动停止模拟执行' },
+              body: { ...body, reason: '手动停止本次执行' },
             };
     void submit({ key: crypto.randomUUID(), command: action });
   }
   const generationAction = detail.currentAttempt ? detail.actions.retry : detail.actions.start;
   function generateClarification() {
-    if (busy || pending || !generationAction.allowed) return;
+    if (real || busy || pending || !generationAction.allowed) return;
     setScenario('clarification');
     command(detail.currentAttempt ? 'retry' : 'start', 'clarification');
   }
@@ -211,6 +223,7 @@ export function useTaskExecution(detail: TaskDetail, onChanged: () => void) {
     error,
     notice,
     active,
+    real,
     submit,
     command,
     generationAction,
@@ -231,9 +244,11 @@ export function TaskExecutionControls({
     execution;
   return (
     <section className="panel detail-panel" aria-labelledby="execution-controls-title">
-      <h2 id="execution-controls-title">模拟执行</h2>
+      <h2 id="execution-controls-title">{execution.real ? '真实 Agent 执行' : '模拟执行'}</h2>
       <Notice>
-        当前用于验证任务流程，不调用真实模型、搜索或微博发布。模拟产出不具备审核或发布资格。
+        {execution.real
+          ? '获取 GitHub 热榜后选择项目。可直接基于 README 生成内容，也可提供文本或视频供分析后生成；README 缺失时暂停。'
+          : '当前用于验证任务流程，不调用真实模型、搜索或抖音发布。模拟产出不具备审核或发布资格。'}
       </Notice>
       <p className="muted">
         “停止本次执行”只结束当前尝试，保留任务并允许人工重新执行；“终止任务”还会阻止后续生成和发布。
@@ -248,21 +263,23 @@ export function TaskExecutionControls({
           任务正在等待澄清，不会继续生成。请在“澄清问答”区补充答复，或停止本次尝试。
         </Notice>
       )}
-      <label>
-        模拟情形
-        <select
-          aria-label="模拟情形"
-          value={scenario}
-          disabled={busy || !!pending || !!active}
-          onChange={(e) => setScenario(e.target.value as Scenario)}
-        >
-          {Object.entries(scenarios).map(([value, label]) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </label>
+      {!execution.real && (
+        <label>
+          模拟情形
+          <select
+            aria-label="模拟情形"
+            value={scenario}
+            disabled={busy || !!pending || !!active}
+            onChange={(e) => setScenario(e.target.value as Scenario)}
+          >
+            {Object.entries(scenarios).map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       <div className="button-row">
         {!detail.currentAttempt && (
           <button
@@ -271,19 +288,21 @@ export function TaskExecutionControls({
             title={detail.actions.start.reason ?? undefined}
             onClick={() => command('start')}
           >
-            启动模拟执行
+            {execution.real ? '启动真实执行' : '启动模拟执行'}
           </button>
         )}
-        {detail.currentAttempt && !active && (
-          <button
-            className="primary"
-            disabled={busy || !!pending || !detail.actions.retry.allowed}
-            title={detail.actions.retry.reason ?? undefined}
-            onClick={() => command('retry')}
-          >
-            重新执行
-          </button>
-        )}
+        {detail.currentAttempt &&
+          !active &&
+          !(execution.real && detail.agentExecution?.research?.selectedProject) && (
+            <button
+              className="primary"
+              disabled={busy || !!pending || !detail.actions.retry.allowed}
+              title={detail.actions.retry.reason ?? undefined}
+              onClick={() => command('retry')}
+            >
+              重新执行
+            </button>
+          )}
         {active && (
           <button
             disabled={busy || !!pending || !detail.actions.stop.allowed}
@@ -343,9 +362,7 @@ export function TaskExecutionHistory({ taskId, revision }: { taskId: string; rev
   return (
     <section className="panel detail-panel" aria-labelledby="execution-history-title">
       <h2 id="execution-history-title">执行尝试记录</h2>
-      <p className="muted">
-        人工重新执行会新增尝试；技术重试保留在原尝试和步骤内。旧失败与调用记录会继续保留。
-      </p>
+      <p className="muted">内容生成和审核可从失败步骤继续。每次执行的步骤和调用记录都会保留。</p>
       {error && (
         <>
           <Notice tone="danger">{error}</Notice>
@@ -385,6 +402,15 @@ export function TaskExecutionHistory({ taskId, revision }: { taskId: string; rev
             <dd>{attempt.currentStep ?? '—'}</dd>
           </dl>
           <AttemptTimes attempt={attempt} now={now} />
+          {attempt.traceUrl ? (
+            <p>
+              <a href={attempt.traceUrl} target="_blank" rel="noreferrer">
+                Langfuse 中查看本次执行轨迹 ↗
+              </a>
+            </p>
+          ) : attempt.executorMode === 'agent' ? (
+            <p className="muted">本次执行暂无 Langfuse 轨迹</p>
+          ) : null}
           {attempt.error && <ExecutionFailure failure={attempt.error} guidance={false} />}
           {attempt.cancelReason && (
             <p>
@@ -408,7 +434,51 @@ export function TaskExecutionHistory({ taskId, revision }: { taskId: string; rev
               .filter((step) => step.attemptId === attempt.id)
               .map((step) => (
                 <li key={step.id}>
-                  <strong>{roles[step.role]}</strong>
+                  <strong>
+                    {attempt.executorMode === 'agent'
+                      ? {
+                          supervisor: 'Supervisor 协调',
+                          research: '项目资料准备',
+                          content: '内容创作',
+                          review: '审核',
+                        }[step.role]
+                      : roles[step.role]}
+                  </strong>
+                  {step.revisionRound !== null && step.revisionRound !== undefined && (
+                    <small>
+                      {step.revisionRound === 0 ? '初稿' : `第 ${step.revisionRound} 次修改`}
+                    </small>
+                  )}
+                  {step.editorialOutput && 'contentResultId' in step.editorialOutput && (
+                    <details>
+                      <summary>
+                        本次审核：
+                        {
+                          {
+                            pass: '通过',
+                            changes_required: '需要修改',
+                            manual_required: '转人工处理',
+                          }[step.editorialOutput.result.outcome]
+                        }
+                      </summary>
+                      <p>{step.editorialOutput.result.summary}</p>
+                      <ul>
+                        {step.editorialOutput.result.blockingIssues.map((issue) => (
+                          <li key={issue.id}>{issue.message}</li>
+                        ))}
+                      </ul>
+                      {!!step.editorialOutput.result.suggestions.length && (
+                        <>
+                          <strong>非阻断建议（不自动修改）</strong>
+                          <ul>
+                            {step.editorialOutput.result.suggestions.map((item) => (
+                              <li key={item.id}>{item.message}</li>
+                            ))}
+                          </ul>
+                        </>
+                      )}
+                    </details>
+                  )}
                   <span>
                     {step.status === 'running' && step.execution?.nextRetryAt
                       ? '等待技术重试'
@@ -434,15 +504,30 @@ export function TaskExecutionHistory({ taskId, revision }: { taskId: string; rev
                     </p>
                   )}
                   {step.error && <p>{step.error.message}</p>}
-                  {history.calls && (
+                  {step.supervisorOutput && <p>Supervisor：{step.supervisorOutput.summary}</p>}
+                  {step.traceUrl && (
+                    <p>
+                      <a href={step.traceUrl} target="_blank" rel="noreferrer">
+                        该步骤轨迹 ↗
+                      </a>
+                    </p>
+                  )}
+                  {history.calls?.some(
+                    (call) => call.stepId === step.id && call.status !== 'succeeded',
+                  ) && (
                     <details className="execution-calls">
                       <summary>
-                        调用及失败历史（
-                        {history.calls.filter((call) => call.stepId === step.id).length} 条）
+                        失败调用（
+                        {
+                          history.calls.filter(
+                            (call) => call.stepId === step.id && call.status !== 'succeeded',
+                          ).length
+                        }{' '}
+                        条）
                       </summary>
                       <ol>
                         {history.calls
-                          .filter((call) => call.stepId === step.id)
+                          .filter((call) => call.stepId === step.id && call.status !== 'succeeded')
                           .map((call) => (
                             <li key={call.id}>
                               <strong>
@@ -468,9 +553,6 @@ export function TaskExecutionHistory({ taskId, revision }: { taskId: string; rev
                             </li>
                           ))}
                       </ol>
-                      {!history.calls.some((call) => call.stepId === step.id) && (
-                        <p className="muted">暂无调用记录；旧版本执行可能未记录调用明细。</p>
-                      )}
                     </details>
                   )}
                 </li>

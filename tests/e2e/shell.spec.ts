@@ -54,9 +54,10 @@ test('业务导航可直接刷新；管理布局使用后端返回的当前身�
   await page.getByRole('link', { name: '记忆管理', exact: true }).click();
   await expect(page).toHaveURL(/\/memories$/);
   await page.reload();
-  await expect(page.getByRole('heading', { name: '让经验有来源，也有边界' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '记忆管理', exact: true })).toBeVisible();
   await page.getByRole('link', { name: '管理设置', exact: true }).click();
-  await expect(page.getByRole('heading', { name: '此页面仅管理员可用' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '目标账号与发布浏览器' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '保存目标账号登记' })).toHaveCount(0);
   fixture.state.role = 'admin';
   await page.reload();
   await expect(page.getByRole('button', { name: '基础规则与版本' })).toBeVisible();

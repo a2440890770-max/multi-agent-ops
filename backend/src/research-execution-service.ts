@@ -1,11 +1,19 @@
+import { REPOSITORY_TOOLS, validateRepositoryMaterials } from '@multi-agent-ops/shared';
+import { validateResearchExtractionResult } from '@multi-agent-ops/shared';
 import { createHash } from 'node:crypto';
 import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import {
+  validateResearchMediaRegistry,
+  validateResearchMediaWarnings,
   ResearchExecutionCallbackSchema,
+  AnalysisCheckpointSchema,
+  analysisCheckpointIdentity,
+  projectAnalysisFindings,
   ResearchAuthorizationScopeSchema,
   SupervisorContextSchema,
   ResearchContextSchema,
   ResearchWebSnapshotSchema,
+  repositoryResumeScope,
   validateResearchContext,
   validateResearchResult,
   type ResearchExecutionCallback,
@@ -14,6 +22,9 @@ import {
 } from '@multi-agent-ops/shared';
 import type { createBusinessDatabase } from './database.js';
 import { executionNow } from './execution-ownership.js';
+import { buildAutomaticGapAcceptance } from './research-command-service.js';
+import type { RepositoryAuthorAssetInput } from './publishing/publication-service.js';
+import { writeTraceColumns } from './observability-traces.js';
 import { AgentConfigurationSchema } from './agent-execution-config.js';
 import {
   executionAttempts,
@@ -27,6 +38,8 @@ import {
 
 type Database = ReturnType<typeof createBusinessDatabase>['db'];
 type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0];
+/** 复核告警随结果保存，不影响接收与否。 */
+type ReadLimitWarning = { code: string; message: string; relatedRefs: string[] };
 const same = (a: unknown, b: unknown) => stable(a) === stable(b);
 function stable(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`;
@@ -46,19 +59,32 @@ function requireThat(value: unknown, message: string): asserts value {
 
 /** Private callbacks are fenced in the database; the Agent process has no database credentials. */
 export class ResearchExecutionService {
+  private readonly authorCaptures = new Map<string, Promise<void>>();
+
   constructor(
     private db: Database,
     private onRejected?: (error: unknown) => void,
+    private prepareAuthor?: (input: RepositoryAuthorAssetInput) => Promise<void>,
   ) {}
+
+  async waitForAuthorCaptures() {
+    await Promise.all(this.authorCaptures.values());
+  }
 
   async handle(
     value: unknown,
   ): Promise<{ accepted: boolean; replayed?: boolean; execute?: boolean }> {
     const parsed = ResearchExecutionCallbackSchema.safeParse(value);
-    if (!parsed.success) return { accepted: false };
+    if (!parsed.success) {
+      console.error(
+        `研究回调被拒：schema 不匹配 op=${JSON.stringify((value as Record<string, unknown> | null)?.operation)} issues=${JSON.stringify(parsed.error.issues.slice(0, 4))}`,
+      );
+      return { accepted: false };
+    }
     const request = parsed.data;
+    let authorInput: RepositoryAuthorAssetInput | undefined;
     try {
-      return await this.db.transaction(async (tx) => {
+      const receipt = await this.db.transaction(async (tx) => {
         await tx.execute(sql`SET LOCAL lock_timeout = '5s'`);
         await tx.execute(sql`SET LOCAL statement_timeout = '10s'`);
         const [task] = await tx
@@ -138,7 +164,8 @@ export class ResearchExecutionService {
         if (request.operation === 'result' && childIdentity && child!.validatedOutput) {
           requireThat(
             child!.runtimeMetadata?.agentId === request.agentId &&
-              child!.runtimeMetadata?.acceptedResultHash === researchPayloadHash(request.result),
+              child!.runtimeMetadata?.acceptedResultHash === researchPayloadHash(request.result) &&
+              same(child!.runtimeMetadata?.repositoryDelivery, request.repositoryDelivery),
             'different result replay',
           );
           return { accepted: true, replayed: true, execute: false };
@@ -213,7 +240,7 @@ export class ResearchExecutionService {
               request: request.context.request,
               contentContext: inputs.contentContext,
               referenceMaterials: inputs.referenceMaterials,
-              previousReport: auth.mode === 'supplement' ? latest : null,
+              previousResult: auth.mode === 'supplement' ? latest : null,
               supplementScope: inputs.supplementScope,
               runtimeContext: inputs.runtimeContext,
             }),
@@ -297,10 +324,27 @@ export class ResearchExecutionService {
             !child!.runtimeMetadata?.agentId || child!.runtimeMetadata.agentId === request.agentId,
             'different subagent',
           );
+          if (child!.runtimeMetadata?.agentId) return { accepted: true };
           await tx
             .update(executionSteps)
             .set({ runtimeMetadata: { ...child!.runtimeMetadata, agentId: request.agentId } })
             .where(eq(executionSteps.id, child!.id));
+          if (
+            this.prepareAuthor &&
+            task.teamId &&
+            scope.sourcePlan &&
+            (scope.sourcePlan.repositoryAnalysis || !scope.sourcePlan.readmeSourceId)
+          ) {
+            authorInput = {
+              taskId: task.id,
+              teamId: task.teamId,
+              attemptId: attempt.id,
+              lease: request.lease,
+              selectionId: scope.selection.selectionId,
+              repositoryUrl: scope.selection.repositoryUrl,
+              authorizedBy: auth.authorizedBy,
+            };
+          }
           return { accepted: true };
         }
         requireThat(child!.runtimeMetadata?.agentId === request.agentId, 'unknown subagent');
@@ -310,8 +354,172 @@ export class ResearchExecutionService {
           .from(researchRegistries)
           .where(eq(researchRegistries.authorizationId, auth.id))
           .for('update');
+        if (request.operation === 'repository_checkpoint') {
+          const checkpoint = request.checkpoint;
+          const repository = registry?.snapshot.repositorySnapshot;
+          requireThat(
+            registry &&
+              repository &&
+              scope.sourcePlan?.repositoryAnalysis?.depth === checkpoint.depth &&
+              repository.repositoryUrl === checkpoint.repositoryUrl &&
+              repository.commit === checkpoint.commit &&
+              checkpoint.scopeHash === textHash(JSON.stringify(repositoryResumeScope(research))),
+            'repository checkpoint ownership',
+          );
+          const registered = new Set(
+            registry.snapshot.materials.flatMap(({ material, contentSha256 }) => {
+              const location = material.repositoryLocation;
+              return material.kind === 'repository_file' &&
+                location &&
+                location.repositoryUrl === checkpoint.repositoryUrl &&
+                location.commit === checkpoint.commit
+                ? [
+                    JSON.stringify([
+                      location.path,
+                      location.lineStart,
+                      location.lineEnd,
+                      contentSha256,
+                    ]),
+                  ]
+                : [];
+            }),
+          );
+          requireThat(
+            checkpoint.windows.every(({ path, start, end, sha256 }) =>
+              registered.has(JSON.stringify([path, start, end, sha256])),
+            ),
+            'repository checkpoint window was not registered',
+          );
+          await tx
+            .update(executionSteps)
+            .set({
+              runtimeMetadata: { ...child!.runtimeMetadata, repositoryCheckpoint: checkpoint },
+            })
+            .where(eq(executionSteps.id, child!.id));
+          return { accepted: true };
+        }
+        if (
+          request.operation === 'analysis_checkpoint' ||
+          request.operation === 'analysis_failure'
+        ) {
+          requireThat(
+            scope.sourcePlan && registry,
+            'analysis requires a registered project source',
+          );
+          if (request.operation === 'analysis_failure') {
+            const chunks = AnalysisCheckpointSchema.array().parse(
+              child!.runtimeMetadata?.analysisChunks ?? [],
+            );
+            requireThat(
+              request.failure.completedChunks === chunks.length &&
+                request.failure.completedChunks <= request.failure.totalChunks &&
+                (request.failure.materialId === null ||
+                  registry.snapshot.materials.some(
+                    (m) => m.material.id === request.failure.materialId,
+                  )),
+              'invalid analysis failure binding',
+            );
+            await tx
+              .update(executionSteps)
+              .set({
+                runtimeMetadata: { ...child!.runtimeMetadata, analysisFailure: request.failure },
+              })
+              .where(eq(executionSteps.id, child!.id));
+            return { accepted: true };
+          }
+          const checkpoint = request.checkpoint;
+          const material = registry.snapshot.materials.find(
+            (m) => m.material.id === checkpoint.materialId,
+          )?.material;
+          requireThat(material, 'analysis material is not registered');
+          const text =
+            material.kind === 'transcript'
+              ? material.segments.map((s) => s.text).join('\n')
+              : (material.content ?? '');
+          const chunk = text.slice(checkpoint.startOffset, checkpoint.endOffset);
+          requireThat(
+            checkpoint.startOffset % 11000 === 0 &&
+              checkpoint.endOffset === Math.min(text.length, checkpoint.startOffset + 12000) &&
+              checkpoint.endOffset > checkpoint.startOffset &&
+              checkpoint.materialHash === textHash(text) &&
+              checkpoint.chunkHash === textHash(chunk) &&
+              checkpoint.key === textHash(analysisCheckpointIdentity(checkpoint)) &&
+              projectAnalysisFindings(checkpoint.analysis).length > 0 &&
+              projectAnalysisFindings(checkpoint.analysis).every((o) => chunk.includes(o.quote)),
+            'analysis checkpoint binding or quotation mismatch',
+          );
+          const chunks = AnalysisCheckpointSchema.array()
+            .max(1024)
+            .parse(child!.runtimeMetadata?.analysisChunks ?? []);
+          const prior = chunks.find((c) => c.key === checkpoint.key);
+          if (prior) {
+            requireThat(same(prior, checkpoint), 'different analysis replay');
+            return { accepted: true, replayed: true };
+          }
+          requireThat(chunks.length < 1024, 'analysis checkpoint limit');
+          await tx
+            .update(executionSteps)
+            .set({
+              runtimeMetadata: {
+                ...child!.runtimeMetadata,
+                analysisChunks: [...chunks, checkpoint],
+              },
+            })
+            .where(eq(executionSteps.id, child!.id));
+          return { accepted: true };
+        }
         const snapshot = ResearchWebSnapshotSchema.parse(request.snapshot);
-        this.validateSnapshot(
+        if (request.operation === 'result' && request.repositoryDelivery) {
+          const repository = request.repositoryDelivery.decision.report.repository;
+          requireThat(
+            scope.sourcePlan?.repositoryAnalysis &&
+              snapshot.repositorySnapshot &&
+              repository.url === snapshot.repositorySnapshot.repositoryUrl &&
+              repository.commit === snapshot.repositorySnapshot.commit &&
+              repository.mode === scope.sourcePlan.repositoryAnalysis.depth,
+            'repository report ownership',
+          );
+        }
+        if (scope.sourcePlan) {
+          const supplied = new Set(
+            [
+              ...research.referenceMaterials.sources,
+              ...(research.previousResult?.sources ?? []),
+            ].map((s) => s.id),
+          );
+          requireThat(
+            snapshot.calls.every((c) => (scope.tools as readonly string[]).includes(c.toolName)),
+            'unapproved tool',
+          );
+          requireThat(
+            !snapshot.calls.some((c) => c.toolName === 'WebSearch'),
+            'autonomous search not authorized',
+          );
+          requireThat(
+            snapshot.calls
+              .filter((c) => c.toolName === 'WebFetch')
+              .every((c) =>
+                snapshot.sources.some(
+                  (s) =>
+                    s.source.id === c.sourceId &&
+                    s.source.url?.replace(/\/$/, '') ===
+                      scope.selection.repositoryUrl.replace(/\/$/, ''),
+                ),
+              ),
+            'only root README may be fetched',
+          );
+          requireThat(
+            snapshot.calls.every(
+              (c) =>
+                c.toolName === 'WebFetch' ||
+                (scope.sourcePlan?.repositoryAnalysis &&
+                  (REPOSITORY_TOOLS as readonly string[]).includes(c.toolName)) ||
+                (c.sourceId && supplied.has(c.sourceId)),
+            ),
+            'unsupplied media source',
+          );
+        }
+        const readWarnings = this.validateSnapshot(
           snapshot,
           research,
           scope.sources.officialSites.map((g) => ({
@@ -342,7 +550,24 @@ export class ResearchExecutionService {
           auth.baseResultId === ((await this.latest(tx, attempt.id))?.id ?? null),
           'result base changed',
         );
-        const result = validateResearchResult(request.result, research);
+        const { extraction, ...base } = request.result as typeof request.result & {
+          extraction?: unknown;
+        };
+        validateResearchResult(base, research);
+        requireThat(!extraction || scope.sourcePlan, 'legacy analysis not authorized');
+        const analyzed = extraction ? validateResearchExtractionResult(request.result) : null;
+        const validated = analyzed ?? base;
+        // 读取额度只做复核：超限写入告警，随结果一起保存，不否决整次回调。
+        const result = readWarnings.length
+          ? { ...validated, warnings: [...validated.warnings, ...readWarnings] }
+          : validated;
+        validateResearchMediaWarnings(snapshot, result);
+        const gapAcceptance = analyzed ? buildAutomaticGapAcceptance(analyzed, context) : undefined;
+        if (analyzed?.extraction.repositoryAnalysis)
+          requireThat(
+            same(analyzed.extraction.repositoryAnalysis.snapshot, snapshot.repositorySnapshot),
+            'repository snapshot mismatch',
+          );
         requireThat(
           result.metadata.parentToolUseId === request.dispatchToolUseId &&
             result.metadata.promptVersion === scope.researchMethod.promptVersion &&
@@ -384,6 +609,13 @@ export class ResearchExecutionService {
           (registry?.registryRevision ?? 0) + 1,
           registry?.id,
         );
+        // 先写观测列：0030 的 research_step_guard_v16 禁止改终态步骤的任何列。
+        await writeTraceColumns(tx, {
+          attemptId: request.execution.attemptId,
+          stepId: child!.id,
+          trace: result.metadata.trace,
+          now,
+        });
         await tx
           .update(executionSteps)
           .set({
@@ -396,7 +628,11 @@ export class ResearchExecutionService {
             durationMs: Math.max(0, now.getTime() - child!.startedAt!.getTime()),
             runtimeMetadata: {
               ...child!.runtimeMetadata,
+              ...gapAcceptance,
               acceptedResultHash: researchPayloadHash(result),
+              ...(request.repositoryDelivery
+                ? { repositoryDelivery: request.repositoryDelivery }
+                : {}),
             },
           })
           .where(eq(executionSteps.id, child!.id));
@@ -414,7 +650,27 @@ export class ResearchExecutionService {
         });
         return { accepted: true, replayed: false };
       });
+      const stepId = request.researchExecution.stepId;
+      if (authorInput && this.prepareAuthor) {
+        // Source preparation can start as soon as the start receipt is returned.
+        const capture = this.prepareAuthor(authorInput)
+          .catch((error: unknown) =>
+            console.warn(
+              `GitHub 作者资料截图未保存 task=${request.execution.taskId}:`,
+              error instanceof Error ? error.message : error,
+            ),
+          )
+          .finally(() => this.authorCaptures.delete(stepId));
+        this.authorCaptures.set(stepId, capture);
+      }
+      // Settle the screenshot started during Research before advancing to Content.
+      if (request.operation === 'result') await this.authorCaptures.get(stepId);
+      return receipt;
     } catch (error) {
+      console.error(
+        `研究回调被拒 op=${request.operation} attempt=${request.execution.attemptId} step=${request.execution.stepId}:`,
+        error,
+      );
       try {
         this.onRejected?.(error);
       } catch {
@@ -433,7 +689,11 @@ export class ResearchExecutionService {
       )
       .orderBy(desc(executionSteps.resultVersion))
       .limit(1);
-    return row?.validatedOutput && 'report' in row.validatedOutput ? row.validatedOutput : null;
+    return row?.validatedOutput && 'materials' in row.validatedOutput
+      ? (Object.fromEntries(
+          Object.entries(row.validatedOutput).filter(([key]) => key !== 'extraction'),
+        ) as import('@multi-agent-ops/shared').ResearchAcceptedResult)
+      : null;
   }
   private async saveRegistry(
     tx: Transaction,
@@ -458,13 +718,78 @@ export class ResearchExecutionService {
         registryRevision,
       });
   }
+  /**
+   * 快照校验返回需要附在结果上的复核告警。
+   * 仓库读取额度只做复核，不再否决整次回调：超限会被记录成告警，由人工与审计复核。
+   */
   private validateSnapshot(
     snapshot: ResearchWebSnapshot,
     context: ResearchContext,
     officialSites: unknown,
     previous?: ResearchWebSnapshot,
     webConfig?: Omit<ResearchWebSnapshot['policy']['config'], 'root'>,
-  ) {
+  ): ReadLimitWarning[] {
+    const warnings: ReadLimitWarning[] = [];
+    validateResearchMediaRegistry(snapshot, context);
+    validateRepositoryMaterials({
+      selectedProject: context.selectedProject,
+      materials: snapshot.materials.map((r) => r.material),
+      sources: snapshot.sources.map((r) => r.source),
+    });
+    const repositoryCalls = snapshot.calls.filter((c) =>
+      (REPOSITORY_TOOLS as readonly string[]).includes(c.toolName),
+    );
+    if (repositoryCalls.length || snapshot.repositorySnapshot) {
+      requireThat(
+        context.runtimeContext.repositoryAnalysis &&
+          snapshot.policy.version === 'research-repository-v5',
+        'repository not authorized',
+      );
+      requireThat(
+        !previous?.repositorySnapshot ||
+          same(previous.repositorySnapshot, snapshot.repositorySnapshot),
+        'repository snapshot changed',
+      );
+      const caps =
+        context.runtimeContext.repositoryAnalysis.readingLimits ??
+        {
+          quick: { maxFiles: 6, maxLines: 600 },
+          standard: { maxFiles: 24, maxLines: 4000 },
+          deep: { maxFiles: 50, maxLines: 7000 },
+        }[context.runtimeContext.repositoryAnalysis.depth];
+      const fresh = snapshot.materials.filter(
+        (r) =>
+          r.material.kind === 'repository_file' &&
+          r.extractionVersion !== 'repository-resumed-v1' &&
+          !context.previousResult?.materials.some((m) => m.id === r.material.id),
+      );
+      // 同一路径可能被多次读取且窗口重叠；重叠行不构成新证据，按并集计行，避免把重复阅读判成超限。
+      const windowsByPath = new Map<string, [number, number][]>();
+      for (const r of fresh) {
+        const location = r.material.repositoryLocation!;
+        const windows = windowsByPath.get(location.path) ?? [];
+        windows.push([location.lineStart, location.lineEnd]);
+        windowsByPath.set(location.path, windows);
+      }
+      let freshLines = 0;
+      for (const windows of windowsByPath.values()) {
+        windows.sort((a, b) => a[0] - b[0]);
+        let covered = 0;
+        for (const [start, end] of windows) {
+          const from = Math.max(start, covered + 1);
+          if (end >= from) freshLines += end - from + 1;
+          covered = Math.max(covered, end);
+        }
+      }
+      const freshFiles = windowsByPath.size;
+      if (freshFiles > caps.maxFiles || freshLines > caps.maxLines)
+        warnings.push({
+          code: 'REPOSITORY_READ_LIMITS_EXCEEDED',
+          message: `仓库读取超出授权额度（files ${freshFiles}/${caps.maxFiles}, lines ${freshLines}/${caps.maxLines}），结果已接收但需要复核。`,
+          relatedRefs: [],
+        });
+    }
+
     requireThat(
       same(snapshot.execution, context.execution) &&
         snapshot.authorizationId === context.authorization.id &&
@@ -528,11 +853,11 @@ export class ResearchExecutionService {
     };
     const seededSources = [
       ...context.referenceMaterials.sources,
-      ...(context.previousReport?.sources ?? []),
+      ...(context.previousResult?.sources ?? []),
     ];
     const seededMaterials = [
       ...context.referenceMaterials.materials,
-      ...(context.previousReport?.materials ?? []),
+      ...(context.previousResult?.materials ?? []),
     ];
     for (const { source } of snapshot.sources)
       if (!seededSources.some((s) => s.id === source.id))
@@ -560,9 +885,16 @@ export class ResearchExecutionService {
         snapshot.sources.some((s) => s.source.id === record.material.sourceId) &&
           record.contentSha256 ===
             textHash(record.material.content ?? JSON.stringify(record.material.assetIds)) &&
-          ['pasted_text', 'webpage_text', 'search_snippet', 'sdk_processed'].includes(
-            record.material.kind,
-          ),
+          [
+            'repository_file',
+            'pasted_text',
+            'webpage_text',
+            'search_snippet',
+            'sdk_processed',
+            'transcript',
+            'subtitles',
+            'frames',
+          ].includes(record.material.kind),
         'invalid text material',
       );
       if (!seededMaterials.some((m) => m.id === record.material.id)) {
@@ -577,7 +909,19 @@ export class ResearchExecutionService {
           record.material.firstHandConfirmation === null,
           'tool cannot confirm user material',
         );
-        if (record.material.kind === 'webpage_text')
+        if (record.material.kind === 'repository_file')
+          requireThat(
+            context.runtimeContext.repositoryAnalysis &&
+              snapshot.repositorySnapshot &&
+              record.material.repositoryLocation?.commit === snapshot.repositorySnapshot.commit &&
+              call.toolName === 'RepositoryRead' &&
+              record.method === 'repository_read' &&
+              record.responseSha256 === record.contentSha256 &&
+              record.finalUrl ===
+                snapshot.sources.find((s) => s.source.id === record.material.sourceId)?.source.url,
+            'unverified repository original',
+          );
+        else if (record.material.kind === 'webpage_text')
           requireThat(
             call.toolName === 'WebFetch' &&
               record.method === 'independent_body' &&
@@ -586,6 +930,12 @@ export class ResearchExecutionService {
               (official(record.finalUrl) || platform(record.finalUrl)) &&
               record.redirects.every((url) => official(url) || platform(url)),
             'unverified fetched original',
+          );
+        else if (record.material.kind === 'transcript')
+          requireThat(
+            call.toolName === 'mcp__research_media__transcribe_audio' &&
+              record.method === 'local_transcription',
+            'unverified transcription',
           );
         else
           requireThat(
@@ -649,14 +999,30 @@ export class ResearchExecutionService {
             'sourceId',
             'startedAt',
             'deadlineAt',
-            'countsTowardLimit',
           ] as const)
             requireThat(same(old[key], call[key]), 'call identity changed');
+        // The controller reserves quota before DNS preflight. A rejected preflight never
+        // executes WebFetch, so only that transition may release the reservation.
+        if (old.countsTowardLimit !== call.countsTowardLimit)
+          requireThat(
+            old.status === 'running' &&
+              old.toolName === 'WebFetch' &&
+              old.countsTowardLimit &&
+              !call.countsTowardLimit &&
+              call.status === 'denied' &&
+              ['DNS_LOOKUP_FAILED', 'PRIVATE_ADDRESS_DENIED'].includes(call.errorCode ?? '') &&
+              call.finishedAt !== null &&
+              old.sourceIds.length === 0 &&
+              old.materialIds.length === 0 &&
+              call.sourceIds.length === 0 &&
+              call.materialIds.length === 0,
+            'invalid preflight quota release',
+          );
       }
     }
     for (const source of [
       ...context.referenceMaterials.sources,
-      ...(context.previousReport?.sources ?? []),
+      ...(context.previousResult?.sources ?? []),
     ])
       requireThat(
         snapshot.sources.some((s) => same(s.source, source)),
@@ -664,11 +1030,12 @@ export class ResearchExecutionService {
       );
     for (const material of [
       ...context.referenceMaterials.materials,
-      ...(context.previousReport?.materials ?? []),
+      ...(context.previousResult?.materials ?? []),
     ])
       requireThat(
         snapshot.materials.some((m) => same(m.material, material)),
         'input material changed',
       );
+    return warnings;
   }
 }

@@ -1,4 +1,4 @@
-/** Synthetic transport: records actual invocations, never accesses Weibo. */
+/** Synthetic transport: records invocations without accessing a platform. */
 export class SimulationPublicationAdapter {
   mode = 'simulation';
   calls = [];
@@ -20,7 +20,7 @@ export class SimulationPublicationAdapter {
     return {
       outcome: 'published',
       platformPostId: 'synthetic-post',
-      url: `https://weibo.com/${input.snapshot.account.platformAccountId}/syntheticpost`,
+      url: `https://www.douyin.com/video/syntheticpost`,
     };
   }
 }

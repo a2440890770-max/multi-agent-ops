@@ -39,7 +39,7 @@ export function readExecutorPolicy(env: Record<string, string | undefined>): Exe
 
 export type ExecutionLimits = import('@multi-agent-ops/shared').ExecutionLimits;
 
-/** Time and budget policies are snapshotted; edits affect new attempts/tasks only. */
+/** Snapshot time/call limits; tokens and cost are observed without hard limits. */
 export function readExecutionLimits(env: Record<string, string | undefined>): ExecutionLimits {
   const integer = (key: string, fallback: number, min: number, max: number) => {
     const raw = env[key]?.trim();
@@ -55,8 +55,8 @@ export function readExecutionLimits(env: Record<string, string | undefined>): Ex
     maxRetries: integer('TASK_TECHNICAL_MAX_RETRIES', 2, 0, 10),
     retryBaseMs: integer('TASK_TECHNICAL_RETRY_BASE_MS', 2_000, 10, 60_000),
     maxCalls: integer('TASK_BUDGET_MAX_CALLS', 50, 1, 10_000),
-    maxTokens: integer('TASK_BUDGET_MAX_TOKENS', 100_000, 1, 1_000_000_000),
-    maxCostMicrosCny: integer('TASK_BUDGET_MAX_COST_MICROS_CNY', 1_000_000, 1, 1_000_000_000_000),
+    maxTokens: null,
+    maxCostMicrosCny: null,
   };
   if (limits.callTimeoutMs > limits.stepTimeoutMs || limits.stepTimeoutMs > limits.attemptTimeoutMs)
     throw new Error('调用超时不得大于步骤超时，步骤超时不得大于执行总超时。');

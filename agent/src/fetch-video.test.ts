@@ -275,7 +275,7 @@ test('下载进程不继承模型或数据库密钥；真实子进程可取消',
     videoProcessEnv({
       PATH: '/bin',
       HOME: '/home/test',
-      DEEPSEEK_API_KEY: 'secret',
+      OPENCODE_API_KEY: 'secret',
       DATABASE_URL: 'secret',
       HTTPS_PROXY: 'secret',
       NO_PROXY: '*',

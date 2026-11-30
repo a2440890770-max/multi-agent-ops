@@ -41,8 +41,8 @@ const configuration = {
 };
 const skill = loadGithubProjectResearchSkill();
 const policy = {
-  promptVersion: 'research-d9-v2',
-  toolPolicyVersion: 'research-web-d9-v1',
+  promptVersion: 'research-readme-v4',
+  toolPolicyVersion: 'research-web-readme-v2',
   configVersion: 1,
   skills: [{ ...skill.metadata, contentSha256: sha(skill.instructions) }],
   limits: {
@@ -66,6 +66,24 @@ const authConfig = { secret: randomBytes(32), trustedOrigins: [origin], secureCo
 const fixture = JSON.parse(
   await readFile(new URL('../shared/tests/fixtures/research.json', import.meta.url), 'utf8'),
 );
+
+test('数据库拒绝新 Research 结果混入旧报告，即使调用方绕过应用校验', async () => {
+  await client.query(`CREATE FUNCTION inject_legacy_research_report() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF NEW.role='research' AND NEW.validated_output IS NOT NULL THEN
+        NEW.validated_output=NEW.validated_output || '{"report":{}}'::jsonb;
+      END IF;
+      RETURN NEW;
+    END $$`);
+  await client.query(`CREATE TRIGGER a_inject_legacy_research_report BEFORE UPDATE ON execution_steps
+    FOR EACH ROW EXECUTE FUNCTION inject_legacy_research_report()`);
+  try {
+    await assert.rejects(priorReport(), /research returns original materials only/);
+  } finally {
+    await client.query('DROP TRIGGER a_inject_legacy_research_report ON execution_steps');
+    await client.query('DROP FUNCTION inject_legacy_research_report()');
+  }
+});
 function sha(value) {
   return createHash('sha256').update(value, 'utf8').digest('hex');
 }
@@ -255,20 +273,7 @@ async function priorReport() {
     selectedProject: p.selected.selection,
     authorizationId: p.selected.authorization.id,
   };
-  result.report.status = 'partial';
-  result.report.questions[0].status = 'partial';
-  result.report.questions[0].gapIds = ['gap-1'];
-  result.report.gaps = [
-    {
-      id: 'gap-1',
-      questionIds: ['q-1'],
-      sectionIds: [],
-      severity: 'core',
-      claim: '待核实',
-      impact: '需要补查',
-      requestedMaterial: '补充一手证据',
-    },
-  ];
+  result.status = 'partial';
   const source = {
     id: 'user-source-1',
     label: '历史用户资料',
@@ -314,7 +319,7 @@ async function priorReport() {
       authorizationId: p.selected.authorization.id,
       selectedProject: p.selected.selection,
       policy: {
-        version: 'research-web-d9-v1',
+        version: 'research-web-readme-v2',
         config: {
           root: 'offline',
           maxSearchCalls: 12,
@@ -387,7 +392,6 @@ async function priorReport() {
       attemptId: p.attemptId,
       baseResultId: result.id,
       questionIds: ['q-1'],
-      gapIds: ['gap-1'],
       materials: [],
       confirmExistingMaterials: [],
       officialSiteGrants: [],
@@ -687,7 +691,6 @@ test('资料提交故障回滚所有资料/确认/授权，错误版本和未知
   for (const changes of [
     { baseResultId: 'old-report' },
     { questionIds: ['unknown-question'] },
-    { gapIds: ['unknown-gap'] },
     {
       confirmExistingMaterials: [
         { materialId: p.material.id, materialVersion: 1, contentSha256: '0'.repeat(64) },
@@ -733,7 +736,6 @@ test('未接通时三个接口均拒绝且零业务写入；鉴权先于参数�
           attemptId: p.attemptId,
           baseResultId: 'r',
           questionIds: ['q'],
-          gapIds: [],
           materials: [],
           confirmExistingMaterials: [],
           officialSiteGrants: [],
@@ -756,7 +758,7 @@ test('未接通时三个接口均拒绝且零业务写入；鉴权先于参数�
   }
 });
 
-test('旧重试入口、越团队候选、取消及已耗尽预算不能绕过研究约束', async () => {
+test('旧入口、跨团队和取消仍拒绝，超出历史 Token/费用预算可以重新授权', async () => {
   const p = await selected(),
     retryBody = await stopped(p);
   const legacy = await post(p.taskId, 'attempt-retries', {
@@ -766,10 +768,10 @@ test('旧重试入口、越团队候选、取消及已耗尽预算不能绕过�
   });
   assert.equal(legacy.statusCode, 409, legacy.body);
   await client.query(
-    'UPDATE task_execution_budgets SET charged_cost_micros_cny=1000000 WHERE task_id=$1',
+    'UPDATE task_execution_budgets SET charged_tokens=159243,charged_cost_micros_cny=2000000 WHERE task_id=$1',
     [p.taskId],
   );
-  assert.equal((await post(p.taskId, 'research-attempt-retries', retryBody)).statusCode, 409);
+  assert.equal((await post(p.taskId, 'research-attempt-retries', retryBody)).statusCode, 202);
   const other = await prepared();
   const wrong = await post(other.taskId, 'project-selection', {
     ...other.selectBody,
@@ -781,6 +783,13 @@ test('旧重试入口、越团队候选、取消及已耗尽预算不能绕过�
     [other.attemptId],
   );
   assert.equal((await post(other.taskId, 'project-selection', other.selectBody)).statusCode, 409);
+});
+
+test('等待重试研究的状态允许直接新建研究尝试', async () => {
+  const p = await selected(),
+    body = await stopped(p, 'awaiting_research_retry');
+  const response = await post(p.taskId, 'research-attempt-retries', body);
+  assert.equal(response.statusCode, 202, response.body);
 });
 
 test('停止与选题并发由同一任务事务串行化，不会留下停止后的新授权', async () => {
@@ -869,13 +878,12 @@ test('数据库提交时拒绝缺少资料批次的补查授权', async () => {
   scope.baseResult = { id: p.result.id, version: 1 };
   scope.submissionId = randomUUID();
   scope.supplementScope = {
-    questions: p.result.report.questions.map(({ id, question, severity, reason }) => ({
+    questions: p.result.request.questions.map(({ id, question, severity, reason }) => ({
       id,
       question,
       severity,
       reason,
     })),
-    gaps: p.result.report.gaps,
   };
   await assert.rejects(
     client.query(

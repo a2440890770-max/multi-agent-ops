@@ -2,8 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import type { AccountRegistration as Registration, OperationBodies } from '@multi-agent-ops/shared';
 import { useAuth } from '../auth.js';
 import { Notice } from '../components.js';
-import { readAccountRegistration, saveAccountRegistration, weiboUid } from '../account-api.js';
+import {
+  readAccountRegistration,
+  saveAccountRegistration,
+  douyinAccountId,
+} from '../account-api.js';
 import { TaskRequestError } from '../task-api.js';
+import { BrowserSessionPanel } from './BrowserSession.js';
 
 type Fields = {
   displayName: string;
@@ -40,7 +45,7 @@ function pendingFrom(key: string): Pending | null {
       /^[a-f0-9-]{36}$/.test(value.key) &&
       Number.isSafeInteger(value.body?.expectedVersion) &&
       typeof value.body.displayName === 'string' &&
-      /^[1-9][0-9]{0,19}$/.test(value.body.platformAccountId) &&
+      /^[A-Za-z0-9_-]{1,128}$/.test(value.body.platformAccountId) &&
       typeof value.body.manualPublishEnabled === 'boolean' &&
       typeof value.body.manualAuthorizationConfirmed === 'boolean' &&
       typeof value.body.reason === 'string'
@@ -96,7 +101,7 @@ export function AccountRegistration() {
   }, [storageKey, reload, auth.refresh]);
   async function save() {
     if (working.current || !auth.session || !loaded || latest) return;
-    const uid = weiboUid(fields.target);
+    const uid = douyinAccountId(fields.target);
     if (
       !pending &&
       (!fields.displayName.trim() ||
@@ -104,7 +109,7 @@ export function AccountRegistration() {
         !fields.reason.trim() ||
         (fields.enabled && !fields.confirmed))
     ) {
-      setError('请填写昵称、有效的微博主页链接或UID、登记原因；启用人工操作时须确认操作资格。');
+      setError('请填写昵称、有效的抖音主页链接或账号ID、登记原因；启用人工操作时须确认操作资格。');
       return;
     }
     const action = pending ?? {
@@ -172,9 +177,9 @@ export function AccountRegistration() {
   const locked = busy || !!pending;
   return (
     <div>
-      <h2>目标微博账号登记</h2>
+      <h2>目标抖音账号登记</h2>
       <p className="muted">
-        登记团队唯一的真实微博账号。人工操作资格由管理员确认，与官方API授权分开保存。
+        登记团队唯一的真实抖音账号。人工操作资格由管理员确认，与官方API授权分开保存。
       </p>
       {error && <Notice tone="danger">{error}</Notice>}
       {notice && <Notice tone="success">{notice}</Notice>}
@@ -182,10 +187,17 @@ export function AccountRegistration() {
       {current?.account?.registrationVersion ? (
         <div className="inset">
           <strong>已登记：{current.account.displayName}</strong>
-          <p>
-            UID：{current.account.platformAccountId} · 登记 V{current.account.registrationVersion}
+          <p className="browser-session-identity">
+            账号ID：{current.account.platformAccountId} · 登记 V
+            {current.account.registrationVersion}
           </p>
           <p>人工操作资格：{current.account.manualPublishEnabled ? '已启用' : '未启用'}</p>
+          {current.account.platform === 'douyin' && (
+            <BrowserSessionPanel
+              key={`${current.account.id}:${current.account.registrationVersion}`}
+              account={current.account}
+            />
+          )}
           <p>
             登记人：{current.registeredBy} ·{' '}
             {current.registeredAt && new Date(current.registeredAt).toLocaleString('zh-CN')}
@@ -200,9 +212,9 @@ export function AccountRegistration() {
         </Notice>
       )}
       <label>
-        微博昵称
+        抖音昵称
         <input
-          aria-label="微博昵称"
+          aria-label="抖音昵称"
           maxLength={100}
           value={fields.displayName}
           disabled={!loaded || locked}
@@ -210,25 +222,28 @@ export function AccountRegistration() {
         />
       </label>
       <label>
-        微博主页链接或 UID
+        抖音主页链接或账号ID
         <input
-          aria-label="微博主页链接或 UID"
+          aria-label="抖音主页链接或账号ID"
           maxLength={2048}
-          placeholder="https://weibo.com/u/数字 或数字UID"
+          placeholder="抖音号、已有账号ID或完整主页链接"
           value={fields.target}
           disabled={!loaded || locked}
           onChange={(e) => setFields({ ...fields, target: e.target.value })}
         />
       </label>
-      {weiboUid(fields.target) && (
+      <p className="muted">
+        可填写抖音号或已有主页链接。浏览器只检查登录状态，发布使用专用窗口当前登录的账号。
+      </p>
+      {fields.target.trim().startsWith('https://') && douyinAccountId(fields.target) && (
         <p className="muted">
           目标主页：
           <a
-            href={`https://weibo.com/u/${weiboUid(fields.target)}`}
+            href={`https://www.douyin.com/user/${douyinAccountId(fields.target)}`}
             target="_blank"
             rel="noopener noreferrer"
           >
-            https://weibo.com/u/{weiboUid(fields.target)}
+            https://www.douyin.com/user/{douyinAccountId(fields.target)}
           </a>
         </p>
       )}

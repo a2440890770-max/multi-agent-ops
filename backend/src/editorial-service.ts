@@ -11,11 +11,17 @@ import type {
   TaskDetail,
 } from '@multi-agent-ops/shared';
 import { AuthError } from './auth.js';
+import { assertTaskMemoryUsable } from './memory/context-service.js';
 import type { createBusinessDatabase } from './database.js';
 import { activeAttempt, contentModel } from './execution-model.js';
 import { invalidateApproval, lockEditorialTeam } from './editorial-state.js';
 import type { EditorialTransaction } from './editorial-state.js';
-import { basicIssues, defaultEditorialConfig, reviewEligible } from './manual-review.js';
+import {
+  basicIssues,
+  contentApprovalIssues,
+  defaultEditorialConfig,
+  reviewEligible,
+} from './manual-review.js';
 import {
   accounts,
   auditEvents,
@@ -453,6 +459,7 @@ export class EditorialService {
     if (task.revision !== body.expectedRevision)
       fail('REVISION_CONFLICT', '任务已更新，输入已保留；请比较服务器当前版本后重新操作。');
     if (task.lifecycle !== 'open') fail('INVALID_STATE', '任务已结束，不能修改或批准。');
+    await assertTaskMemoryUsable(tx, task);
     const detail = await this.read(tx, taskId, input.actor);
     if (detail.workLock || activeAttempt(detail.execution ?? ''))
       throw new AuthError(423, 'WORK_LOCKED', '当前执行尚未结束，请先停止或等待完成。');
@@ -460,6 +467,11 @@ export class EditorialService {
     if (task.accountId && task.accountId !== config.accountId)
       fail('INVALID_STATE', '任务账号与团队账号不一致。');
     if (input.operation === 'saveContent') {
+      if (detail.currentContent?.plan)
+        fail(
+          'INVALID_STATE',
+          '完整图文策划不能通过纯文案编辑覆盖；请保留当前策划并进行审核、批准和图片发布。',
+        );
       if (body.baseContentVersionId !== task.currentContentVersionId)
         fail('REVISION_CONFLICT', '文案基础版本已变化，请比较后保存。');
       if (!body.body?.trim()) throw new AuthError(400, 'VALIDATION_ERROR', '文案不能仅为空白。');
@@ -474,7 +486,8 @@ export class EditorialService {
         .values({
           taskId,
           versionNo: (last?.versionNo ?? 0) + 1,
-          parentVersionId: task.currentContentVersionId ?? last?.id ?? null,
+          parentVersionId: task.currentContentVersionId,
+          usedMemoryRefs: detail.currentContent?.usedMemoryRefs ?? [],
           sourceKind: 'manual',
           body: body.body,
           contentHash: createHash('sha256').update(body.body, 'utf8').digest('hex'),
@@ -508,9 +521,17 @@ export class EditorialService {
       fail('REVISION_CONFLICT', '请求绑定的文案版本已过期，请刷新后重试。');
     const content = detail.currentContent!;
     if (input.operation === 'submitReview') {
-      if (content.sourceKind !== 'manual')
+      const recheckPlan = !!content.plan && detail.actions.review.allowed;
+      if (content.plan && !recheckPlan)
+        fail(
+          'REVIEW_BLOCKED',
+          '仅可复核未改动且曾通过审核和批准的完整策划；当前阻断不能通过基础审核跳过。',
+        );
+      if (content.sourceKind !== 'manual' && !recheckPlan)
         fail('REVIEW_BLOCKED', '模拟产出不能直接取得审核资格，请先人工编辑并保存。');
-      const issues: ReviewIssue[] = basicIssues(content.body, config.forbiddenTopics);
+      const issues: ReviewIssue[] = recheckPlan
+        ? contentApprovalIssues(content, config.forbiddenTopics)
+        : basicIssues(content.body, config.forbiddenTopics);
       if (body.subjectiveNote?.trim())
         issues.push({
           id: randomUUID(),
@@ -542,8 +563,16 @@ export class EditorialService {
               `账号简介：${config.profile}`,
               `语气偏好：${config.tone}`,
               `禁止事项：${config.forbiddenTopics.join('、') || '无'}`,
-              `字符数：${[...content.body].length} / 280`,
-              '检查纯文案格式与当前配置的禁止词。',
+              ...(recheckPlan
+                ? [
+                    `原批准审核记录：${detail.currentApproval!.reviewCycleId}`,
+                    '本次按当前账号规则复核原策划的文案。',
+                    '本次为人工账号规则复核，原事实审核保留在原 Review 记录中，未重新调用模型。',
+                  ]
+                : [
+                    `字符数：${[...content.body].length} / 280`,
+                    '检查纯文案格式与当前配置的禁止词。',
+                  ]),
               '主观意见由审核人填写；未执行事实核验或模型评审。',
             ],
             blockingIssues: issues,
@@ -668,7 +697,7 @@ export class EditorialService {
       .limit(1);
     if (
       !reviewEligible(review, decision?.data) ||
-      basicIssues(content.body, config.forbiddenTopics).length
+      contentApprovalIssues(content, config.forbiddenTopics).length
     )
       fail('REVIEW_BLOCKED', '仍有阻断或未裁决的主观意见，不能批准或发布。');
     if (input.operation === 'approveContent') {
@@ -684,6 +713,7 @@ export class EditorialService {
       )
         return { status: 200, data: { approval: detail.currentApproval, task: detail } };
       const approval: Approval = {
+        ...(content.planHash ? { planHash: content.planHash } : {}),
         id: randomUUID(),
         taskId,
         contentVersionId: content.id,

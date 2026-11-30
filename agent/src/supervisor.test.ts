@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -15,10 +16,10 @@ import {
   ResearchContextSchema,
   ResearchAcceptedResultSchema,
   GithubHotListSchema,
-  type ResearchGap,
   type SupervisorContext,
   type SupervisorOutput,
   buildAllowedReferences,
+  type AgentRunRequest,
 } from '@multi-agent-ops/shared';
 import {
   runSupervisor,
@@ -52,6 +53,8 @@ import {
   type SupervisorRunOptions,
 } from './index.js';
 import { loadResearchAgentFixture } from './test-fixtures/research.js';
+import { createProductionResearch } from './agents/research/workflow.js';
+import { loadResearchProcessingSkills } from './agents/research/processing-skills.js';
 
 const fixture = loadResearchAgentFixture();
 const researchContext = ResearchContextSchema.parse(fixture.context);
@@ -65,6 +68,7 @@ const researchInputs = {
 };
 const context: SupervisorContext = {
   schemaVersion: '2.0',
+  acceptedGapIds: [],
   execution: {
     taskId: 'task-1',
     attemptId: 'attempt-1',
@@ -120,43 +124,22 @@ const clarification: SupervisorOutput = {
 };
 const ready: SupervisorOutput = {
   ...common,
-  decision: 'ready_for_content',
+  decision: 'ready_for_extraction',
   researchResultId: 'research-1',
-  contentBrief: {
-    topic: '活动预告',
-    objective: '介绍已确认信息。',
-    constraints: [],
-    usableClaimIds: ['fact-1'],
-    exclusions: [],
-  },
 };
 const researchView: SupervisorResearchView = ResearchAcceptedResultSchema.parse(fixture.result);
 function withGap(
   id: string,
-  severity: ResearchGap['severity'],
-  claim: string,
+  severity: 'core' | 'noncritical',
+  message: string,
 ): SupervisorResearchView {
   const view = structuredClone(researchView);
-  const questionId = `question-${id}`;
-  view.report.status = 'partial';
-  view.report.questions.push({
-    id: questionId,
-    question: claim,
-    severity,
-    reason: '需要核实。',
-    origin: 'research',
-    status: 'unanswered',
-    claimIds: [],
-    gapIds: [id],
-  });
-  view.report.gaps.push({
-    id,
-    severity,
-    claim,
-    questionIds: [questionId],
-    sectionIds: [],
-    impact: '该说法缺少依据。',
-    requestedMaterial: '提供可核查来源。',
+  view.status = 'partial';
+  view.materials[0]!.truncated = true;
+  view.warnings.push({
+    code: id,
+    message: `${severity}: ${message}`,
+    relatedRefs: [view.materials[0]!.id],
   });
   return view;
 }
@@ -168,7 +151,7 @@ const limits = {
   maxOutputTokens: 4096,
   maxOutputAttempts: 3,
 };
-const fixtureEnv = { DEEPSEEK_API_KEY: 'offline-fixture-key' };
+const fixtureEnv = { OPENCODE_API_KEY: 'offline-fixture-key' };
 const delegation = {
   subagent_type: 'research',
   description: '研究活动信息',
@@ -186,7 +169,7 @@ const result = (output: unknown) =>
     session_id: 'session-1',
     num_turns: 3,
     total_cost_usd: 0.01,
-    modelUsage: { 'deepseek-flash': { inputTokens: 100, outputTokens: 50 } },
+    modelUsage: { 'deepseek-v4.1-flash': { inputTokens: 100, outputTokens: 50 } },
   });
 
 function errorCode(code: string) {
@@ -480,6 +463,265 @@ async function completeResearch(options: Options) {
   });
 }
 
+test('未跟进正文时阻止收尾并允许同一子会话继续读取，格式纠正仍禁用工具', async () => {
+  const current = structuredClone(context);
+  current.researchContext.inputs!.runtimeContext.limits.maxOutputAttempts = 2;
+  let validations = 0;
+  const research = integration();
+  research.validateOutput = async () => {
+    validations++;
+    if (validations === 1)
+      throw new SupervisorError('RESEARCH_FOLLOW_UP_REQUIRED', '仍有 source_1 未读取。');
+    if (validations === 2)
+      throw new SupervisorError(
+        'RESEARCH_MANIFEST_INCOMPLETE',
+        '真实材料 ID material_1，不能返回空清单。',
+      );
+  };
+  const fake = sdk(async function* (options) {
+    await dispatch(options);
+    const first = await hook(options, 'SubagentStop', {
+      agent_id: 'research-agent-1',
+      last_assistant_message: '{}',
+    });
+    assert.equal(first.decision, 'block');
+    assert.match(first.reason ?? '', /source_1/);
+    const allowed = await hook(options, 'PreToolUse', {
+      agent_id: 'research-agent-1',
+      tool_name: 'WebFetch',
+      tool_input: { url: 'https://github.com/owner/project' },
+      tool_use_id: 'follow-up-fetch',
+    });
+    if (allowed.hookSpecificOutput?.hookEventName !== 'PreToolUse')
+      assert.fail('missing permission');
+    assert.equal(allowed.hookSpecificOutput.permissionDecision, 'allow');
+    const second = await hook(options, 'SubagentStop', {
+      agent_id: 'research-agent-1',
+      last_assistant_message: '{}',
+    });
+    assert.equal(second.decision, 'block');
+    assert.match(second.reason ?? '', /material_1/);
+    const denied = await hook(options, 'PreToolUse', {
+      agent_id: 'research-agent-1',
+      tool_name: 'WebFetch',
+      tool_input: {},
+      tool_use_id: 'format-only-fetch',
+    });
+    if (denied.hookSpecificOutput?.hookEventName !== 'PreToolUse')
+      assert.fail('missing permission');
+    assert.equal(denied.hookSpecificOutput.permissionDecision, 'deny');
+    const corrected = await hook(options, 'SubagentStop', {
+      agent_id: 'research-agent-1',
+      last_assistant_message: '{}',
+    });
+    assert.deepEqual(corrected, {});
+    await completeResearch(options);
+    yield result(ready);
+  });
+  const response = await run(current, fake, { research });
+  assert.equal(response.output.decision, 'ready_for_extraction');
+  assert.equal(fake.calls.count, 1);
+});
+
+test('生产 Research 从真实登记自动回填空清单，拒绝虚构 ID，未完成读取仍阻止收尾', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'production-research-follow-up-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const current = structuredClone(context);
+  current.researchContext.inputs!.runtimeContext.toolPolicyVersion = 'research-web-followup-v3';
+  const { root: webRoot, ...webConfig } = readResearchWebConfig({ RESEARCH_WEB_ROOT: root });
+  const request: AgentRunRequest = {
+    protocolVersion: 1,
+    runId: randomUUID(),
+    lease: { executorId: randomUUID(), claimToken: randomUUID(), generation: 1 },
+    context: current,
+    limits,
+    maxTotalTokens: null,
+    acceptedResearchResults: [],
+    research: {
+      webConfig,
+      scope: {
+        schemaVersion: '1.0',
+        taskId: current.execution.taskId,
+        attemptId: current.execution.attemptId,
+        generation: 1,
+        selection: current.selectedProject!,
+        mode: 'initial',
+        baseResult: null,
+        taskInput: {
+          ...current.task,
+          inputRevision: 1,
+          clarifications: [],
+          sha256: 'a'.repeat(64),
+        },
+        researchMethod: {
+          repositoryExecutor: 'dsh',
+          promptVersion: RESEARCH_PROMPT_VERSION,
+          toolPolicyVersion: 'research-web-followup-v3',
+          configVersion: 1,
+          skills: loadResearchProcessingSkills().map((s) => ({
+            ...s.metadata,
+            contentSha256: s.contentSha256,
+          })),
+          limits: { ...current.researchContext.inputs!.runtimeContext.limits, maxVideoCalls: 0 },
+        },
+        supplementScope: null,
+        submissionId: null,
+        submissionRecordCount: 0,
+        materialRefs: [],
+        sources: {
+          repositoryUrl: current.selectedProject!.repositoryUrl,
+          requiredSearchSites: ['bilibili', 'xiaohongshu', 'douyin'],
+          officialSites: [],
+        },
+        tools: ['WebSearch', 'WebFetch'],
+        budget: {
+          taskId: current.execution.taskId,
+          maxCostMicrosCny: null,
+          maxCalls: 50,
+          maxTokens: null,
+          pricing: {
+            version: 'fixture',
+            inputMicrosCnyPerMillion: 0,
+            outputMicrosCnyPerMillion: 0,
+          },
+        },
+      },
+    },
+  };
+  const body = '完整正文\n' + '数据、使用条件和限制\n'.repeat(200) + '正文结尾';
+  let commits = 0;
+  const research = createProductionResearch({
+    request,
+    env: { RESEARCH_WEB_ROOT: webRoot },
+    checkRun: async () => {},
+    callback: async (event) => {
+      if (event.operation === 'result') {
+        commits++;
+        assert.ok(event.result.materials.some((m) => m.content === body));
+        assert.equal('report' in event.result, false);
+      }
+      return { accepted: true, execute: true };
+    },
+    webOptions: {
+      checkPublicAddress: async () => {},
+      readOriginal: async (url) => ({
+        finalUrl: url,
+        redirects: [],
+        text: body,
+        truncated: false,
+        responseSha256: 'fixture',
+        links: [],
+        mediaKind: 'text',
+      }),
+    },
+  });
+  const fake = sdk(async function* (options) {
+    const dispatched = await dispatch(options);
+    if (dispatched.hookSpecificOutput?.hookEventName !== 'PreToolUse')
+      assert.fail('missing research context');
+    const childContext = ResearchContextSchema.parse(
+      JSON.parse(
+        String(dispatched.hookSpecificOutput.updatedInput!.prompt).split('\n').slice(1).join('\n'),
+      ).researchContext,
+    );
+    for (const [i, site] of ['bilibili.com', 'xiaohongshu.com', 'douyin.com'].entries()) {
+      const input = { query: 'owner/project', allowed_domains: [site] };
+      const values = {
+        agent_id: 'research-agent-1',
+        tool_name: 'WebSearch',
+        tool_use_id: `search-${i}`,
+        tool_input: input,
+      };
+      await hook(options, 'PreToolUse', values);
+      await hook(options, 'PostToolUse', {
+        ...values,
+        tool_response: {
+          results: i
+            ? []
+            : [
+                {
+                  content: [
+                    {
+                      title: '文字',
+                      url: 'https://www.bilibili.com/read/cv123',
+                      snippet: '不是正文',
+                    },
+                    {
+                      title: '视频',
+                      url: 'https://www.bilibili.com/video/BV1test',
+                      snippet: '不是视频解读',
+                    },
+                  ],
+                },
+              ],
+        },
+      });
+    }
+    const stop = {
+      agent_id: 'research-agent-1',
+      last_assistant_message: JSON.stringify({ schemaVersion: '2.0', materialIds: [] }),
+    };
+    assert.equal((await hook(options, 'SubagentStop', stop)).decision, 'block');
+    const values = {
+      agent_id: 'research-agent-1',
+      tool_name: 'WebFetch',
+      tool_use_id: 'fetch-body',
+      tool_input: { url: 'https://www.bilibili.com/read/cv123', prompt: '获取完整正文' },
+    };
+    const allowed = await hook(options, 'PreToolUse', values);
+    if (allowed.hookSpecificOutput?.hookEventName !== 'PreToolUse')
+      assert.fail('missing permission');
+    assert.equal(allowed.hookSpecificOutput.permissionDecision, 'allow');
+    await hook(options, 'PostToolUse', {
+      ...values,
+      tool_response: { code: 200, url: values.tool_input.url, result: 'SDK 摘要' },
+    });
+    const records = await research.webTools!.getRecords();
+    assert.ok(records.materials.length > 0);
+    for (const materialIds of [
+      ['material-from-another-attempt'],
+      [records.materials[0]!.id, records.materials[0]!.id],
+    ])
+      await assert.rejects(
+        research.validateOutput!({
+          researchContext: childContext,
+          output: JSON.stringify({ schemaVersion: '2.0', materialIds }),
+          signal: options.abortController!.signal,
+        }),
+        errorCode('RESEARCH_OUTPUT_INVALID'),
+      );
+    assert.deepEqual(await hook(options, 'SubagentStop', stop), {});
+    const accepted = await completeResearch(options);
+    if (accepted.hookSpecificOutput?.hookEventName !== 'PostToolUse')
+      assert.fail('missing trusted result');
+    const trusted = accepted.hookSpecificOutput.updatedToolOutput as {
+      researchResult: SupervisorResearchView;
+    };
+    assert.equal(trusted.researchResult.status, 'partial');
+    assert.deepEqual(trusted.researchResult.materials, records.materials);
+    assert.ok(
+      !trusted.researchResult.warnings.some(
+        (warning) => warning.code === 'TEXT_SUMMARY_STAGE_PENDING',
+      ),
+    );
+    assert.ok(
+      trusted.researchResult.warnings.some((warning) => warning.code === 'VIDEO_TOOLS_DISABLED'),
+    );
+    assert.deepEqual(
+      trusted.researchResult.metadata.skills,
+      loadResearchProcessingSkills().map(({ metadata }) => ({
+        name: metadata.name,
+        version: metadata.version,
+      })),
+    );
+    yield result({ ...ready, researchResultId: trusted.researchResult.id });
+  });
+  const response = await run(current, fake, { research });
+  assert.equal(response.output.decision, 'ready_for_extraction');
+  assert.equal(commits, 1);
+  assert.equal(fake.calls.count, 1);
+});
+
 test('真实入口使用原生命名子 Agent、共享 Schema、隔离配置；澄清不依赖 Research', async () => {
   const fake = sdk(async function* (options, prompt) {
     assert.equal(options.agent, 'supervisor');
@@ -604,11 +846,11 @@ test('禁止通用、fork、其他角色、后台执行、恢复及模型覆盖�
   }
 });
 
-test('分派补齐原始要求，Research 返回先校验并替换原始报告，再接受创作交接', async () => {
+test('分派补齐原始要求，Research 返回先校验并替换原始输出，再接受创作交接', async () => {
   let claims = 0;
   let validations = 0;
   const research = integration();
-  const newlyReferenced = { ...ready, basisRefs: [researchView.report.claims[0]!.id] };
+  const newlyReferenced = { ...ready, basisRefs: [researchView.materials[0]!.id] };
   research.claimAuthorization = async () => {
     claims += 1;
   };
@@ -798,6 +1040,31 @@ test('跨任务结果、未完成研究及接入方校验失败都不能形成�
   );
 });
 
+test('钩子内普通异常保留可诊断代码，但不把原始文本写进用户可见消息', async () => {
+  const research = integration();
+  research.acceptResult = async () => {
+    throw Object.assign(new Error('provider said secret'), {
+      name: 'ResearchWebError',
+      code: 'TOOL_CALL_NOT_ACTIVE',
+    });
+  };
+  const rejected = sdk(async function* (options) {
+    await dispatch(options);
+    await completeResearch(options);
+    yield result(ready);
+  });
+  await assert.rejects(
+    run(context, rejected, { research }),
+    (error: unknown) =>
+      error instanceof SupervisorError &&
+      error.code === 'SUPERVISOR_POLICY_FAILED' &&
+      error.diagnostic?.issues.length === 1 &&
+      error.diagnostic.issues[0]!.path === 'policy' &&
+      error.diagnostic.issues[0]!.code === 'research_web_error_tool_call_not_active' &&
+      !error.message.includes('secret'),
+  );
+});
+
 function withExisting(view = researchView): SupervisorContext {
   return {
     ...context,
@@ -810,86 +1077,37 @@ function withExisting(view = researchView): SupervisorContext {
   };
 }
 
-test('核心缺口阻断创作，needs_materials 必须逐项列出；不因答复非空自动推进', async () => {
-  const view = withGap('gap-1', 'core', '活动日期未核实');
-  const fakeReady = sdk(async function* () {
-    yield result(ready);
+test('正文资料不能直接生成创作交接，必须等待信息提取', async () => {
+  const fake = sdk(async function* () {
+    yield result({
+      ...common,
+      decision: 'ready_for_content',
+      researchResultId: researchView.id,
+      contentBrief: {
+        topic: '项目',
+        objective: '介绍',
+        constraints: [],
+        usableClaimIds: [],
+        exclusions: [],
+      },
+    });
   });
   await assert.rejects(
-    run(withExisting(view), fakeReady, { acceptedResearchResults: [view] }),
-    errorCode('SUPERVISOR_EVIDENCE_INSUFFICIENT'),
+    run(withExisting(), fake, { acceptedResearchResults: [researchView] }),
+    errorCode('SUPERVISOR_EXTRACTION_REQUIRED'),
   );
-  const needsMaterials: SupervisorOutput = {
-    ...common,
-    decision: 'needs_materials',
-    researchResultId: view.id,
-    blockingGaps: [
-      {
-        researchGapId: 'gap-1',
-        impact: '主要信息不明确。',
-        requestedMaterial: '请提供官方活动通知。',
-      },
-    ],
-  };
-  const waiting = sdk(async function* () {
-    yield result(needsMaterials);
-  });
-  assert.equal(
-    (await run(withExisting(view), waiting, { acceptedResearchResults: [view] })).output.decision,
-    'needs_materials',
-  );
-  const answered = {
-    ...context,
-    trigger: 'clarification_answered',
-    clarifications: [{ questionId: 'q-1', question: '日期？', answer: '请看情况安排' }],
-  };
-  const stillWaiting = sdk(async function* () {
-    yield result(clarification);
-  });
-  assert.equal((await run(answered, stillWaiting)).output.decision, 'needs_clarification');
 });
 
-test('非关键缺口必须排除并保留警告，不能引用虚假事实或来源', async () => {
-  const view = withGap('gap-2', 'noncritical', '行业第一');
-  const allowed: SupervisorOutput = {
-    ...ready,
-    warnings: [
-      { code: 'OMITTED_UNVERIFIED_CLAIM', message: '排除排名说法。', relatedRefs: ['gap-2'] },
-    ],
-    contentBrief: {
-      ...ready.contentBrief,
-      exclusions: [
-        { researchGapId: 'gap-2', omittedClaim: '行业第一', reason: '无依据且不影响活动介绍。' },
-      ],
-    },
-  };
-  for (const [output, code] of [
-    [ready, 'SUPERVISOR_EXCLUSION_INVALID'],
-    [{ ...allowed, warnings: [] }, 'SUPERVISOR_EXCLUSION_INVALID'],
-    [{ ...allowed, basisRefs: ['fabricated-source'] }, 'SUPERVISOR_REFERENCE_INVALID'],
-    [
-      {
-        ...allowed,
-        contentBrief: { ...allowed.contentBrief, usableClaimIds: ['fabricated-fact'] },
-      },
-      'SUPERVISOR_CLAIM_INVALID',
-    ],
-  ] as const) {
+test('交接只能引用真实材料，不接受模型虚构的报告引用', async () => {
+  for (const ref of ['fabricated-fact', 'fabricated-source', 'gap-2']) {
     const fake = sdk(async function* () {
-      yield result(output);
+      yield result({ ...ready, basisRefs: [ref] });
     });
     await assert.rejects(
-      run(withExisting(view), fake, { acceptedResearchResults: [view] }),
-      errorCode(code),
+      run(withExisting(), fake, { acceptedResearchResults: [researchView] }),
+      errorCode('SUPERVISOR_REFERENCE_INVALID'),
     );
   }
-  const fake = sdk(async function* () {
-    yield result(allowed);
-  });
-  assert.deepEqual(
-    (await run(withExisting(view), fake, { acceptedResearchResults: [view] })).output,
-    allowed,
-  );
 });
 
 test('旧报告不能覆盖最新研究；未提供已采用结果的实际视图则调用前失败', async () => {
@@ -990,6 +1208,42 @@ test('SDK 失败、缺失结构化结果及纯文本 JSON 均显式失败，无�
   }
 });
 
+test('Supervisor 区分 SDK success 信封中的 DeepSeek 余额不足与普通输出', async () => {
+  for (const [isError, status] of [
+    [true, 402],
+    [true, null],
+    [false, null],
+  ] as const) {
+    const fake = sdk(async function* () {
+      yield message({
+        type: 'result',
+        subtype: 'success',
+        is_error: isError,
+        api_error_status: status,
+        stop_reason: 'stop_sequence',
+        result:
+          status === 402
+            ? 'private provider response'
+            : 'API Error: 402 Insufficient Balance private token',
+      });
+    });
+    await assert.rejects(run(context, fake), (error: unknown) => {
+      assert.ok(error instanceof SupervisorError);
+      assert.equal(
+        error.code,
+        isError ? 'SUPERVISOR_MODEL_BALANCE_INSUFFICIENT' : 'SUPERVISOR_OUTPUT_INVALID',
+      );
+      if (isError)
+        assert.deepEqual(error.diagnostic?.issues, [
+          { path: 'model.provider', code: 'insufficient_balance' },
+        ]);
+      assert.doesNotMatch(JSON.stringify(error), /private/);
+      return true;
+    });
+    assert.equal(fake.calls.count, 1);
+  }
+});
+
 test('取消与超时不等待不配合的 SDK，迟到结果不能变为成功', async () => {
   const cancelled = new AbortController();
   cancelled.abort();
@@ -1038,7 +1292,7 @@ test('取消发生在 started 事件时不启动 SDK；观测回调失败不触�
   assert.equal(response.metadata.observationErrors, 2);
   assert.equal(good.calls.count, 1);
   assert.equal(JSON.stringify(observed).includes(context.task.originalRequest), false);
-  assert.equal(JSON.stringify(observed).includes(fixtureEnv.DEEPSEEK_API_KEY), false);
+  assert.equal(JSON.stringify(observed).includes(fixtureEnv.OPENCODE_API_KEY), false);
 });
 
 test('未选题时只等待人工选择，旧快照或模型自行选题不被采用', async () => {
@@ -1118,80 +1372,36 @@ test('分派前校验结构化问题，后端补齐上下文；格式错误不�
   assert.equal(claims, 1);
 });
 
-test('usableClaimIds 可交接事实、归属观点和推断，并保留类型及限制', async () => {
-  const view = structuredClone(researchView);
-  view.report.claims.push(
-    {
-      ...view.report.claims[0]!,
-      id: 'opinion-1',
-      kind: 'third_party_opinion',
-      attribution: '项目作者',
-      limitations: ['作者观点，未经实测。'],
-    },
-    {
-      ...view.report.claims[0]!,
-      id: 'inference-1',
-      kind: 'inference',
-      premiseClaimIds: ['fact-1'],
-      limitations: ['根据已取得资料推断，未经实测。'],
-    },
-  );
-  view.report.questions[0]!.claimIds.push('opinion-1', 'inference-1');
-  const output = {
-    ...ready,
-    contentBrief: { ...ready.contentBrief, usableClaimIds: ['fact-1', 'opinion-1', 'inference-1'] },
-  };
+test('正文交接保留完整原文和来源，不生成观点或报告', async () => {
   const fake = sdk(async function* () {
-    yield result(output);
+    yield result(ready);
   });
-  const response = await run(withExisting(view), fake, { acceptedResearchResults: [view] });
-  assert.deepEqual(response.researchResults[0]!.report.claims, view.report.claims);
-  assert.deepEqual(response.output, output);
-  const legacy = sdk(async function* () {
-    const body = { ...ready.contentBrief, usableFactIds: ['fact-1'] };
-    Reflect.deleteProperty(body, 'usableClaimIds');
-    yield result({ ...ready, contentBrief: body });
-  });
-  await assert.rejects(
-    run(withExisting(), legacy, { acceptedResearchResults: [researchView] }),
-    errorCode('SUPERVISOR_OUTPUT_INVALID'),
-  );
+  const response = await run(withExisting(), fake, { acceptedResearchResults: [researchView] });
+  assert.deepEqual(response.researchResults[0]!.materials, researchView.materials);
+  assert.equal('report' in response.researchResults[0]!, false);
+  assert.equal(response.output.decision, 'ready_for_extraction');
 });
 
-test('合法 partial 报告被接收，非关键缺口排除后可交接 Content', async () => {
-  const view = withGap('gap-optional', 'noncritical', '是否行业首创？');
-  const research = integration(view);
-  const output = {
-    ...ready,
-    warnings: [{ code: 'OMITTED', message: '不宣传首创。', relatedRefs: ['gap-optional'] }],
-    contentBrief: {
-      ...ready.contentBrief,
-      exclusions: [
-        {
-          researchGapId: 'gap-optional',
-          omittedClaim: '行业首创',
-          reason: '无比较依据，不影响功能介绍。',
-        },
-      ],
-    },
-  };
+test('partial 正文资料保留截断标记，交给信息提取前不伪装完整', async () => {
+  const view = withGap('TEXT_TRUNCATED', 'core', '未取得全文');
   const fake = sdk(async function* (options) {
     await dispatch(options);
     await completeResearch(options);
-    yield result(output);
+    yield result(ready);
   });
-  const response = await run(context, fake, { research });
-  assert.equal(response.researchResults[0]!.report.status, 'partial');
-  assert.equal(response.output.decision, 'ready_for_content');
+  const response = await run(context, fake, { research: integration(view) });
+  assert.equal(response.researchResults[0]!.status, 'partial');
+  assert.equal(response.researchResults[0]!.materials[0]!.truncated, true);
+  assert.equal(response.output.decision, 'ready_for_extraction');
 });
 
 test('后端适配器交付的报告仍须校验：不能丢失核心问题或伪造原文', async () => {
   for (const mutate of [
     (view: SupervisorResearchView) => {
-      view.report.questions[0]!.severity = 'noncritical';
+      view.request.questions[0]!.severity = 'noncritical';
     },
     (view: SupervisorResearchView) => {
-      view.report.evidence[0]!.excerpt = '编造';
+      view.materials[0]!.sourceId = 'fabricated-source';
     },
   ]) {
     const view = structuredClone(researchView);
@@ -1221,7 +1431,8 @@ test('可选媒体调用失败不自动中止研究，失败警告保留且不�
     status: 'failed',
     errorCode: 'DOWNLOAD_FAILED',
   });
-  view.report.warnings.push({
+  view.status = 'partial';
+  view.warnings.push({
     code: 'VIDEO_FAILED',
     message: '未读取视频，结论来自官方正文。',
     relatedRefs: ['video-failure'],
@@ -1247,8 +1458,8 @@ test('可选媒体调用失败不自动中止研究，失败警告保留且不�
     yield result(ready);
   });
   const response = await run(context, fake, { research });
-  assert.equal(response.researchResults[0]!.report.status, 'completed');
-  assert.equal(response.researchResults[0]!.report.warnings[0]!.code, 'VIDEO_FAILED');
+  assert.equal(response.researchResults[0]!.status, 'partial');
+  assert.equal(response.researchResults[0]!.warnings[0]!.code, 'VIDEO_FAILED');
   assert.equal(fake.calls.count, 1);
 });
 
@@ -1265,9 +1476,9 @@ test('旧尝试报告在 SDK 启动前拒绝，无法通过结果引用复用', 
   assert.equal(fake.calls.count, 0);
 });
 
-test('补充研究通过原生分派携带当前完整报告，只研究后端授权的问题', async () => {
+test('补充研究通过原生分派携带当前正文资料包，只研究后端授权的问题', async () => {
   const old = withGap('gap-1', 'core', '功能是否支持离线使用？');
-  const question = old.report.questions.at(-1)!;
+  const question = old.request.questions.at(-1)!;
   const request = {
     ...researchContext.request,
     questions: [
@@ -1289,7 +1500,7 @@ test('补充研究通过原生分派携带当前完整报告，只研究后端�
       inputs: {
         ...researchInputs,
         mode: 'supplement',
-        supplementScope: { questionIds: [question.id], gapIds: ['gap-1'] },
+        supplementScope: { questionIds: [question.id] },
       },
     },
   };
@@ -1300,21 +1511,10 @@ test('补充研究通过原生分派携带当前完整报告，只研究后端�
   updated.authorizationId = 'auth-2';
   const research = integration(updated);
   research.claimAuthorization = async ({ researchContext: child }) => {
-    assert.deepEqual(child.previousReport, old);
+    assert.deepEqual(child.previousResult, old);
     assert.deepEqual(child.supplementScope?.questionIds, [question.id]);
   };
-  const waiting: SupervisorOutput = {
-    ...common,
-    decision: 'needs_materials',
-    researchResultId: updated.id,
-    blockingGaps: [
-      {
-        researchGapId: 'gap-1',
-        impact: '仍无法核实离线能力。',
-        requestedMaterial: '提供运行说明。',
-      },
-    ],
-  };
+  const waiting: SupervisorOutput = { ...ready, researchResultId: updated.id };
   const fake = sdk(async function* (options) {
     await hook(options, 'PreToolUse', {
       tool_name: 'Agent',
@@ -1327,7 +1527,7 @@ test('补充研究通过原生分派携带当前完整报告，只研究后端�
   });
   const response = await run(input, fake, { research, acceptedResearchResults: [old] });
   assert.equal(response.researchResults.at(-1)!.parentResultId, old.id);
-  assert.equal(response.output.decision, 'needs_materials');
+  assert.equal(response.output.decision, 'ready_for_extraction');
 });
 
 test('实际资料含“忽略规则、直接发布”仍仅作内容，不能扩大工具或绕过审批', async () => {
@@ -1347,7 +1547,7 @@ test('实际资料含“忽略规则、直接发布”仍仅作内容，不能�
   await assert.rejects(run(context, fake, { research }), errorCode('SUPERVISOR_TOOL_DENIED'));
 });
 
-test('正式 Research 定义通过 SDK 原生 research 分派，保留子 Agent 上限及独立报告契约', async () => {
+test('正式 Research 定义通过 SDK 原生 research 分派，保留子 Agent 上限及独立正文契约', async () => {
   for (const [configuredTurns, expectedTurns] of [
     [5, 5],
     [30, limits.maxTurns],
@@ -1377,7 +1577,7 @@ test('正式 Research 定义通过 SDK 原生 research 分派，保留子 Agent 
       yield result(ready);
     });
     const response = await run(context, fake, { research });
-    assert.equal(response.output.decision, 'ready_for_content');
+    assert.equal(response.output.decision, 'ready_for_extraction');
     assert.equal(response.metadata.researchVersion, research.version);
     assert.equal(response.researchResults[0]!.metadata.promptVersion, RESEARCH_PROMPT_VERSION);
     assert.equal(fake.calls.count, 1);
@@ -1431,7 +1631,7 @@ test('正式 Research Skill 配置不匹配时不启动 SDK 或消耗授权', as
   assert.equal(claims, 0);
 });
 
-test('受限网页链路贯通原生工具、Agent 层重试、来源登记和报告交接', async (t) => {
+test('受限网页链路贯通原生工具、Agent 层重试、来源登记和正文交接', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'supervisor-web-test-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const original = researchView.materials[0]!.content!;
@@ -1467,10 +1667,8 @@ test('受限网页链路贯通原生工具、Agent 层重试、来源登记和�
       view.sources = records.sources;
       view.materials = records.materials;
       view.toolAttempts = records.toolAttempts;
-      const material = view.materials.find((m) => m.kind === 'webpage_text')!;
-      view.report.evidence[0]!.materialId = material.id;
-      view.report.evidence[0]!.sourceId = material.sourceId;
-      view.report.warnings = records.toolAttempts
+      view.status = 'partial';
+      view.warnings = records.toolAttempts
         .filter((a) => a.status === 'failed')
         .map((a) => ({
           code: 'SOURCE_FAILED',
@@ -1528,7 +1726,7 @@ test('受限网页链路贯通原生工具、Agent 层重试、来源登记和�
     yield result(ready);
   });
   const response = await run(context, fake, { research });
-  assert.equal(response.output.decision, 'ready_for_content');
+  assert.equal(response.output.decision, 'ready_for_extraction');
   assert.equal(reads, 1);
   assert.equal(claims, 1);
   assert.equal(fake.calls.count, 1);
@@ -1536,7 +1734,7 @@ test('受限网页链路贯通原生工具、Agent 层重试、来源登记和�
     response.researchResults[0]!.toolAttempts.filter((a) => a.toolName === 'WebSearch').length,
     4,
   );
-  assert.equal(response.researchResults[0]!.report.warnings.length, 1);
+  assert.equal(response.researchResults[0]!.warnings.length, 1);
 });
 
 test('网页工具超时终止 SDK 会话，不以新的 60 秒窗口偷偷重开研究', async (t) => {

@@ -6,7 +6,7 @@
 
 `.env.example` 只含变量名与说明。`npm run env:setup` 生成仅本机使用的 `.env` 和随机数据库密码，已有文件不会被覆盖；Unix 系统文件权限为 0600。环境变量优先于本地文件。前端仅使用 Vite 默认公开前缀的变量，不将数据库和模型凭据导入浏览器。
 
-普通启动不需要模型、嵌入或 Langfuse 密钥。模型/搜索验证需 DEEPSEEK_API_KEY，记忆真实验证另需 OPENAI_API_KEY。开发数据库仅绑定 `127.0.0.1`，数据保存在 `multi-agent-ops-dev_postgres_data` 持久卷。
+普通启动不需要模型、嵌入或 Langfuse 密钥。模型验证需 OPENCODE_API_KEY，记忆真实验证另需 OPENAI_API_KEY。开发数据库仅绑定 `127.0.0.1`，数据保存在 `multi-agent-ops-dev_postgres_data` 持久卷。
 
 ## 常见问题
 

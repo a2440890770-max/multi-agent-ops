@@ -2,6 +2,8 @@ export const executionLabels = {
   awaiting_clarification: '待澄清',
   awaiting_selection: '待选题',
   awaiting_materials: '待补资料',
+  awaiting_analysis: '分析失败，待重试',
+  awaiting_research_retry: '取证未完成，待重试研究',
   awaiting_content: '待创作',
   queued: '排队中',
   running: '执行中',

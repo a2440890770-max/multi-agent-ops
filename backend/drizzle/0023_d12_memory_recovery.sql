@@ -1,0 +1,1 @@
+ALTER TABLE "memory_sync_jobs" ADD COLUMN "attempt_limit" integer DEFAULT 4 NOT NULL;

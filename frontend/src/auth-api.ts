@@ -34,7 +34,14 @@ export async function authRequest<T>(
   try {
     body = await response.json();
   } catch {
-    throw new AuthRequestError(503, '登录服务响应异常，请稍后重试。');
+    throw new AuthRequestError(
+      response.status || 503,
+      response.status === 502 || response.status === 504
+        ? `登录服务网关不可用（HTTP ${response.status}），请确认后端服务已启动。`
+        : response.status >= 500
+          ? `登录服务返回了无法解析的响应（HTTP ${response.status}）。`
+          : '登录服务返回了无法解析的响应，请确认前后端版本一致。',
+    );
   }
   if (!body || typeof body !== 'object')
     throw new AuthRequestError(503, '登录服务响应异常，请稍后重试。');
@@ -57,7 +64,8 @@ export async function authRequest<T>(
                 : '请求未完成，请稍后再试。';
     throw new AuthRequestError(response.status, message);
   }
-  if (!('data' in body)) throw new AuthRequestError(503, '登录服务响应异常，请稍后重试。');
+  if (!('data' in body))
+    throw new AuthRequestError(503, '登录服务返回了不兼容的数据结构，请确认前后端版本一致。');
   return body.data;
 }
 

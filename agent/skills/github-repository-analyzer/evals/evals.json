@@ -1,0 +1,8 @@
+{
+  "skill_name": "github-repository-analyzer",
+  "evals": [
+    {"id": 1, "prompt": "用 quick 模式看看 https://github.com/alibaba/open-code-review 是做什么的，给我一段适合 Research Agent 交给内容团队的事实摘要；明确哪些说法只来自 README，不要把官方 benchmark 写成自己测试过。", "expected_output": "读取 README/架构线索，记录 commit 与预算，标注 claimed/verified，给出带限制的 content_handoff。", "files": []},
+    {"id": 2, "prompt": "standard 模式分析一个本地 Node.js 项目 ./demo-app，重点弄清楚 HTTP 请求从入口到数据库的调用链。不要看完整个仓库，找关键文件并用行号验证。", "expected_output": "基于目标文件排序和递进式来源读取，至少定位一次调用链，预算状态可复核，引用源码行号。", "files": []},
+    {"id": 3, "prompt": "deep 模式研究 https://github.com/owner/agent-system 的记忆压缩与 Subagent 并发调度是如何实现的；如果第一轮源码证据不足，只针对影响结论的未解问题扩张阅读预算；没有证据别推断性能。", "expected_output": "初始小预算；记录具理由的 high-impact 扩张；达到预算硬限制后停止，未验证事项降级。", "files": []}
+  ]
+}

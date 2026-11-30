@@ -1,5 +1,5 @@
 import { z } from 'zod';
-export const SUPERVISOR_PROMPT_VERSION = 'supervisor-d9-v3';
+export const SUPERVISOR_PROMPT_VERSION = 'supervisor-media-v9';
 export const SUPERVISOR_TOOL_POLICY_VERSION = 'supervisor-d9-tools-v3';
 import type { SourceRef } from '../domain.js';
 import {
@@ -37,6 +37,7 @@ const sourceRefSchema = z.strictObject({
 
 /** Backend-built D9 input snapshot; it cannot grant tools or replace live execution checks. */
 export const SupervisorContextSchema = z.strictObject({
+  sourceMode: z.enum(['readme_only', 'provided']).optional(),
   schemaVersion: z.literal('2.0'),
   execution: ExecutionRefSchema,
   trigger: z.enum([
@@ -46,6 +47,7 @@ export const SupervisorContextSchema = z.strictObject({
     'additional_research_authorized',
     'hot_list_loaded',
     'project_selected',
+    'gaps_accepted',
   ]),
   hotList: GithubHotListSchema.nullable(),
   selectedProject: SelectedProjectSchema.nullable(),
@@ -75,6 +77,8 @@ export const SupervisorContextSchema = z.strictObject({
       content: nonBlankText,
     }),
   ),
+  // 用户显式接受、或宿主自动接受后转交内容生成补充的核心缺口；仍存在可用正文 claim 时不再阻断。
+  acceptedGapIds: z.array(id).default([]),
   researchContext: z.strictObject({
     authorizationId: id.nullable(),
     authorizationUsed: z.boolean(),
@@ -124,6 +128,20 @@ const outputCommon = {
  * recorded by the executor. It must also validate reference ownership, accepted
  * Research results, unresolved core evidence gaps and live execution authority.
  */
+export const SupervisorContentBriefSchema = z.strictObject({
+  topic: nonBlankText,
+  objective: nonBlankText,
+  constraints: z.array(nonBlankText),
+  usableClaimIds: z.array(id),
+  exclusions: z.array(
+    z.strictObject({
+      researchGapId: id,
+      omittedClaim: nonBlankText,
+      reason: nonBlankText,
+    }),
+  ),
+});
+
 export const SupervisorOutputSchema = z.discriminatedUnion('decision', [
   z.strictObject({
     ...outputCommon,
@@ -145,6 +163,22 @@ export const SupervisorOutputSchema = z.discriminatedUnion('decision', [
   }),
   z.strictObject({
     ...outputCommon,
+    decision: z.literal('analysis_failed'),
+    researchResultId: id,
+  }),
+  z.strictObject({
+    ...outputCommon,
+    decision: z.literal('retry_research'),
+    researchResultId: id,
+  }),
+  z.strictObject({
+    ...outputCommon,
+    decision: z.literal('research_paused'),
+    researchResultId: id,
+    reasonCode: z.literal('RESEARCH_BUDGET_EXHAUSTED'),
+  }),
+  z.strictObject({
+    ...outputCommon,
     decision: z.literal('needs_materials'),
     researchResultId: id,
     blockingGaps: z
@@ -161,19 +195,12 @@ export const SupervisorOutputSchema = z.discriminatedUnion('decision', [
     ...outputCommon,
     decision: z.literal('ready_for_content'),
     researchResultId: id,
-    contentBrief: z.strictObject({
-      topic: nonBlankText,
-      objective: nonBlankText,
-      constraints: z.array(nonBlankText),
-      usableClaimIds: z.array(id),
-      exclusions: z.array(
-        z.strictObject({
-          researchGapId: id,
-          omittedClaim: nonBlankText,
-          reason: nonBlankText,
-        }),
-      ),
-    }),
+    contentBrief: SupervisorContentBriefSchema,
+  }),
+  z.strictObject({
+    ...outputCommon,
+    decision: z.literal('ready_for_extraction'),
+    researchResultId: id,
   }),
 ]);
 

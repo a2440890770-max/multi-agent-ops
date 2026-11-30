@@ -5,8 +5,8 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { z } from 'zod';
-import { DEEPSEEK_BASE_URL, readDeepSeekConfig } from './model-config.js';
-import { queryDeepSeekStructured } from './structured-model.js';
+import { OPENCODE_GO_BASE_URL, readAgentModelConfig } from './model-config.js';
+import { queryStructured } from './structured-model.js';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const envPath = resolve(root, '.env');
@@ -29,8 +29,8 @@ const schema = z.strictObject({
 const report: Record<string, unknown> = {
   checkedAt: startedAt.toISOString(),
   runtime: process.version,
-  provider: 'DeepSeek official',
-  baseUrl: DEEPSEEK_BASE_URL,
+  provider: 'OpenCode Go',
+  baseUrl: OPENCODE_GO_BASE_URL,
   role,
   sdk: '@anthropic-ai/claude-agent-sdk',
   mode: 'sdk-outputFormat-and-zod-validation',
@@ -44,7 +44,7 @@ const report: Record<string, unknown> = {
   sdkInternalRetryCount: 'not independently measured',
 };
 try {
-  const config = readDeepSeekConfig();
+  const config = readAgentModelConfig();
   report.requestedModel = role === 'review' ? config.reviewModel : config.model;
   const sdkPath = import.meta.resolve('@anthropic-ai/claude-agent-sdk');
   const sdkMetadata = JSON.parse(await readFile(new URL('./package.json', sdkPath), 'utf8'));
@@ -56,7 +56,7 @@ try {
   report.zodVersion = zodMetadata.version;
   report.jsonSchema = z.toJSONSchema(schema, { target: 'draft-7' });
   report.queryStarted = true;
-  const result = await queryDeepSeekStructured(
+  const result = await queryStructured(
     `Synthetic test: compute 6 * 7. Return checkId=${nonce}, the integer answer, checks.correct=true, checks.source=synthetic, and notes=["D2 schema check"]. Use StructuredOutput. No files, network search or external tools are needed.`,
     schema,
     {
@@ -80,7 +80,7 @@ try {
   report.passed = true;
 } catch (error) {
   let message = error instanceof Error ? error.message : 'Unknown verification error';
-  const key = process.env.DEEPSEEK_API_KEY;
+  const key = process.env.OPENCODE_API_KEY;
   if (key) message = message.split(key).join('[REDACTED]');
   report.error = message.replace(/sk-[A-Za-z0-9_-]+/g, '[REDACTED]').slice(0, 600);
   process.exitCode = 1;
@@ -93,7 +93,7 @@ const reportPath = values.report
   : resolve(
       root,
       'artifacts/model',
-      `deepseek-${startedAt.toISOString().replace(/[:.]/g, '-')}.json`,
+      `opencode-go-${startedAt.toISOString().replace(/[:.]/g, '-')}.json`,
     );
 await mkdir(dirname(reportPath), { recursive: true });
 const serialized = `${JSON.stringify(report, null, 2)}\n`;

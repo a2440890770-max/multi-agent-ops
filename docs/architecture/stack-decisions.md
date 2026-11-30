@@ -2,15 +2,15 @@
 
 确认日期：2026-10-28（Asia/Shanghai）。本文件是 main 与 D1/D2 整合 PR 的共同实施基线，取代已关闭 PR #2 的冲突选型；旧验证证据仅证明当时的配置。
 
-| 项目     | 最终选型                                                                                        | 实现边界                                                  |
-| -------- | ----------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
-| 登录     | 内部成员账号 + 服务端 Session，Cookie 为 `ops_session`，绝对有效期 8 小时                       | 已接通认证、前端登录及业务会话/角色/CSRF 校验             |
-| 模型     | Claude Agent SDK TypeScript `0.3.311` → DeepSeek 官方 Anthropic 兼容接口，默认 `deepseek-flash` | 保留模型和结构化输出验证；业务执行器未实现                |
-| 搜索     | SDK `WebSearch` / `WebFetch`，沿用 DeepSeek 配置及来源核对                                      | 保留独立验证入口；不接入 Tavily，中文业务质量待验收       |
-| ORM      | Drizzle ORM `0.45.4` + `pg` + Drizzle Kit `0.31.11` SQL 迁移                                    | D3 表定义、初始迁移与已有表接管已提供；业务接口仍未实现   |
-| Mem0     | `mem0ai@3.3.1` 的 TypeScript OSS，Agent 进程内运行                                              | 保留 `infer:false` 显式写入；业务 Memory Manager 尚未实现 |
-| 嵌入     | OpenAI 官方 `text-embedding-3-small`，固定 1536 维                                              | 替换 Ollama；真实账号可用性与中文召回需重新验证           |
-| 向量存储 | PostgreSQL 16 + pgvector，与业务库同实例，独立记忆数据库和专用非超级用户                        | 共用 Compose 服务与持久卷；权限、扩展和持久化单独检查     |
+| 项目     | 最终选型                                                                                           | 实现边界                                                  |
+| -------- | -------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| 登录     | 内部成员账号 + 服务端 Session，Cookie 为 `ops_session`，绝对有效期 8 小时                          | 已接通认证、前端登录及业务会话/角色/CSRF 校验             |
+| 模型     | Claude Agent SDK TypeScript `0.3.311` → OpenCode Go Anthropic 兼容接口，默认 `deepseek-v4.1-flash` | 唯一模型出口；保留结构化输出验证                          |
+| 搜索     | SDK `WebSearch` / `WebFetch`，沿用 OpenCode Go 模型配置                                            | 不接入 Tavily；中文业务质量待验收                         |
+| ORM      | Drizzle ORM `0.45.4` + `pg` + Drizzle Kit `0.31.11` SQL 迁移                                       | D3 表定义、初始迁移与已有表接管已提供；业务接口仍未实现   |
+| Mem0     | `mem0ai@3.3.1` 的 TypeScript OSS，Agent 进程内运行                                                 | 保留 `infer:false` 显式写入；业务 Memory Manager 尚未实现 |
+| 嵌入     | OpenAI 官方 `text-embedding-3-small`，固定 1536 维                                                 | 替换 Ollama；真实账号可用性与中文召回需重新验证           |
+| 向量存储 | PostgreSQL 16 + pgvector，与业务库同实例，独立记忆数据库和专用非超级用户                           | 共用 Compose 服务与持久卷；权限、扩展和持久化单独检查     |
 
 ## 登录与权限
 
@@ -30,9 +30,9 @@ PostgreSQL 业务库保存任务事实、版本、人工确认、状态、来源
 
 检索按团队、账号、类型及用途过滤，并与业务库的当前状态和版本复核。禁用或删除先在业务库生效，立即排除上下文；向量删除失败也不能继续使用。物理清理与 SQLite 历史清理分别跟踪。候选经验不能自动成为正式规则；人工修改不能直接升级为长期偏好。实验使用隔离范围与冻结配置。
 
-保留 SQLite 保存 Mem0 SDK 操作历史，它不是业务审计。备份需同时覆盖共享 PostgreSQL 持久卷及 SQLite 文件。嵌入调用向 OpenAI 发送文本并产生费用；Agent 调用仍使用 DeepSeek。`infer:false` 只跳过 Mem0 的 LLM 提取，不跳过付费嵌入。
+保留 SQLite 保存 Mem0 SDK 操作历史，它不是业务审计。备份需同时覆盖共享 PostgreSQL 持久卷及 SQLite 文件。嵌入调用向 OpenAI 发送文本并产生费用；Agent 调用仍使用 OpenCode Go。`infer:false` 只跳过 Mem0 的 LLM 提取，不跳过付费嵌入。
 
-具体运行、旧环境迁移和配置见 [记忆接入](memory.md)，模型与搜索分别见 [模型说明](deepseek-model.md)、[搜索说明](search-verification.md)。
+具体运行、旧环境迁移和配置见 [记忆接入](memory.md)，模型与搜索分别见 [模型说明](model-access.md)。
 
 ## 验证门槛
 

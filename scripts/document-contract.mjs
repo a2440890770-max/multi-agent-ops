@@ -76,7 +76,7 @@ function fields(s, prefix = '') {
   });
 }
 let output =
-  '# 接口逐项参考（生成文件）\n\n由 shared 契约生成；运行 `npm run contract:generate` 更新。通用权限、错误、超时与审计规则见 [接口契约说明](api-contract.md)。已实现 Session、任务保存/查询、模拟执行和真实 Supervisor 热榜/澄清/等待选题。D9 三个研究命令已实现共享契约与原子事务；Research 执行链与报告查询已接线并离线验证；未显式启用时返回 503，无业务写入。Supervisor 已验证真实结构化输出；Research 供应商链路尚待真实验收。202 只表示接受排队，不代表研究完成。其他未实现业务返回 501。\n\n';
+  '# 接口逐项参考（生成文件）\n\n由 shared 契约生成；运行 `npm run contract:generate` 更新。通用权限、错误、超时与审计规则见 [接口契约说明](api-contract.md)。已实现 Session、任务保存/查询、模拟执行和真实 Supervisor 热榜/澄清/等待选题。D9 三个研究命令已实现共享契约与原子事务；Research 执行链、报告查询与最小页面已接线并离线验证；未显式启用时返回 503，无业务写入。真实付费联调待确认。202 只表示接受排队，不代表研究完成。其他未实现业务返回 501。\n\n';
 output += '| 操作 ID | 方法与路径 | 用途 |\n| --- | --- | --- |\n';
 for (const e of endpoints)
   output += `| ${e.operationId} | ${e.method} /api/v1${e.path} | [${e.summary}](#${e.operationId.toLowerCase()}) |\n`;
@@ -86,7 +86,9 @@ for (const e of endpoints) {
   const pathFields = [...e.path.matchAll(/:([A-Za-z]+)/g)].map((m) => m[1]);
   if (pathFields.length)
     output += `路径字段：${pathFields.map((name) => `\`${name}\``).join('、')} 均必填，为 1—128 位不透明 ID，仅字母、数字、下划线、连字符；逐级校验对象同属团队/任务。\n\n`;
-  if (e.method !== 'GET')
+  if (e.operationId === 'searchMemories')
+    output += '请求头：X-CSRF-Token 必填；校验 Origin；只读查询不要求 Idempotency-Key。\n\n';
+  else if (e.method !== 'GET')
     output += `请求头：${e.operationId === 'logout' ? 'Idempotency-Key 可选' : 'Idempotency-Key 必填，16—128 字符'}${e.operationId === 'login' ? '；登录校验 Origin' : '；X-CSRF-Token 必填（已过期退出会话例外）'}。\n\n`;
   for (const [label, s] of [
     ['查询参数', e.query],

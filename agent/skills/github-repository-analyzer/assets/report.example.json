@@ -1,0 +1,46 @@
+{
+  "schema_version": "1.0",
+  "repository": {
+    "url": null,
+    "name": "example-repo",
+    "commit": null,
+    "analyzed_at": "2026-11-14T00:00:00.000Z",
+    "mode": "standard"
+  },
+  "summary": {
+    "one_liner": "示例文本：替换为经过研究的项目用途描述",
+    "purpose": "填写项目解决的问题及适用场景",
+    "target_users": "填写目标用户"
+  },
+  "tech_stack": [],
+  "architecture": {
+    "overview": "填写核心模块和数据流",
+    "modules": []
+  },
+  "findings": [],
+  "strengths": [],
+  "risks": [],
+  "unknowns": [],
+  "content_handoff": {
+    "audience": "",
+    "positioning": null,
+    "highlights": [],
+    "key_takeaways": [],
+    "reusable_ideas": [],
+    "do_not_claim": []
+  },
+  "limitations": [
+    "示例模板；未经实际仓库核查，不应作为成品研究报告"
+  ],
+  "reading_budget": {
+    "mode": "standard",
+    "estimated_tokens": 0,
+    "files_read": 0,
+    "lines_returned": 0,
+    "read_calls": 0,
+    "elapsed_minutes": 0,
+    "expansions": 0,
+    "stop_reason": "Example template; replace with observed state",
+    "coverage_note": "Replace with actual scan/reading coverage"
+  }
+}

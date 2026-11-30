@@ -1,7 +1,7 @@
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { MemoryConfig } from 'mem0ai/oss';
-import { readDeepSeekConfig } from './model-config.js';
+import { OPENCODE_GO_BASE_URL, readAgentModelConfig } from './model-config.js';
 
 export const projectRoot = fileURLToPath(new URL('../../', import.meta.url));
 export const EMBEDDING_MODEL = 'text-embedding-3-small';
@@ -65,7 +65,7 @@ export function readMemoryConfig(env: NodeJS.ProcessEnv = process.env) {
 
 export function buildMemorySdkConfig(env: NodeJS.ProcessEnv = process.env): MemoryConfig {
   const config = readMemoryConfig(env);
-  const deepseek = readDeepSeekConfig(env);
+  const model = readAgentModelConfig(env);
   return {
     embedder: {
       provider: 'openai',
@@ -85,14 +85,15 @@ export function buildMemorySdkConfig(env: NodeJS.ProcessEnv = process.env): Memo
         embeddingModelDims: config.dimension,
       },
     },
-    // Mem0 requires an LLM configuration even for infer:false. D2's storage probe
-    // skips inference; Agent model calls still use the existing Claude Agent SDK.
+    // Mem0 requires an LLM configuration even though every write uses infer:false.
+    // No inference is issued here; if that changes, this must be replaced by an
+    // OpenCode Go compatible adapter instead of pointing at a different provider.
     llm: {
       provider: 'deepseek',
       config: {
-        apiKey: deepseek.apiKey,
-        baseURL: 'https://api.deepseek.com',
-        model: deepseek.model,
+        apiKey: model.apiKey,
+        baseURL: OPENCODE_GO_BASE_URL,
+        model: model.model,
         timeout: 45000,
       },
     },

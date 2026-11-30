@@ -4,7 +4,7 @@ import { buildMemorySdkConfig, readMemoryConfig } from './memory-config.js';
 import { assertEmbeddingVector } from './memory.js';
 
 const env = {
-  DEEPSEEK_API_KEY: 'synthetic-deepseek-key',
+  OPENCODE_API_KEY: 'synthetic-opencode-key',
   OPENAI_API_KEY: 'synthetic-openai-key',
   DATABASE_URL: 'postgresql://agent_ops:synthetic@127.0.0.1:5432/agent_ops',
   MEM0_DATABASE_URL: 'postgresql://agent_memory:synthetic@127.0.0.1:5432/multi_agent_memory',
@@ -31,7 +31,7 @@ test('memory rejects legacy topology, shared roles/databases and injectable SQL 
   assert.throws(() => readMemoryConfig({ ...env, MEM0_COLLECTION: 'mem0_x;DROP TABLE x' }));
 });
 
-test('SDK selects official OpenAI 1536 dimensions, pgvector and persistent SQLite, preserving DeepSeek inference config', () => {
+test('SDK selects official OpenAI 1536 dimensions, pgvector and persistent SQLite, with OpenCode Go inference config', () => {
   const config = buildMemorySdkConfig({ ...env, OPENAI_BASE_URL: 'https://untrusted.example' });
   assert.equal(config.vectorStore.provider, 'pgvector');
   assert.equal(config.vectorStore.config.embeddingModelDims, 1536);
@@ -41,7 +41,7 @@ test('SDK selects official OpenAI 1536 dimensions, pgvector and persistent SQLit
   assert.equal(config.embedder.config.baseURL, 'https://api.openai.com/v1');
   assert.equal(config.disableHistory, false);
   assert.equal(config.historyStore?.provider, 'sqlite');
-  assert.equal(config.llm.config.baseURL, 'https://api.deepseek.com');
+  assert.equal(config.llm.config.baseURL, 'https://opencode.ai/inference/go/anthropic');
   assert.equal(readMemoryConfig(env).collectionName, 'mem0_ops_openai_small_v1');
 });
 

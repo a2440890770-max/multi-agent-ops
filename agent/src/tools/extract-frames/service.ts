@@ -628,29 +628,45 @@ export function createExtractFramesService(options: ExtractFramesOptions) {
     }
     clearTimeout(timer);
     call.signal?.removeEventListener('abort', cancel);
-    try {
-      if (!retained && folder) {
-        await rm(folder, { recursive: true, force: true });
-        if (committed && indexPath) await rm(indexPath, { force: true });
+    let cleanupFailed = false;
+    let releaseFailed = false;
+    // Every cleanup step must run even when an earlier one throws: a failed close() used to
+    // skip the lock removal and leave the resource permanently busy.
+    const cleanup = async (operation: () => Promise<unknown>) => {
+      try {
+        await operation();
+      } catch {
+        cleanupFailed = true;
       }
-    } catch {
+    };
+    if (!retained && folder) {
+      await cleanup(() => rm(folder!, { recursive: true, force: true }));
+      if (committed && indexPath) await cleanup(() => rm(indexPath!, { force: true }));
+    }
+    if (lock) {
+      try {
+        await lock.close();
+      } catch {
+        releaseFailed = true;
+      }
+      if (lockPath) {
+        try {
+          await rm(lockPath, { force: true });
+        } catch {
+          releaseFailed = true;
+        }
+      }
+    }
+    if (cleanupFailed)
       result = failed(
         videoAssetId,
         new FramesError('STORAGE_ERROR', '抽帧残留清理失败，需要后端检查资源目录。'),
       );
-    } finally {
-      if (lock) {
-        try {
-          await lock.close();
-          await rm(lockPath!, { force: true });
-        } catch {
-          result = failed(
-            videoAssetId,
-            new FramesError('STORAGE_ERROR', '抽帧资源解锁失败，需要后端检查资源目录。'),
-          );
-        }
-      }
-    }
+    else if (releaseFailed)
+      result = failed(
+        videoAssetId,
+        new FramesError('STORAGE_ERROR', '抽帧资源解锁失败，需要后端检查资源目录。'),
+      );
     return ExtractFramesResultSchema.parse(result);
   }
 
